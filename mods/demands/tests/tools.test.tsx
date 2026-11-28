@@ -24,7 +24,7 @@ async function planned ($: any) {
 }
 async function reachDoing ($: any) {
   const d = await planned($)
-  await call($, 'execute', { id: d.id })
+  await call($, 'execute', { id: d.id, branch: 'feat/csv' })
   return d
 }
 const states = async (r: World, id: string) => (await r.demand(id)).history.map(h => h.to)
@@ -36,31 +36,33 @@ test('fluxo completo no modo padrão grava histórico e hash', async ($, on) => 
   expect((await r.demand(d.id)).planning).toBe(true)
   await call($, 'save_plan', { id: d.id, plan: fullPlan() })
   expect((await r.demand(d.id)).state).toBe('planned')
-  await call($, 'execute', { id: d.id })
+  await call($, 'execute', { id: d.id, branch: 'feat/csv' })
   expect((await r.demand(d.id)).state).toBe('doing')
   expect((await r.demand(d.id)).doing_by).toEqual(MINE)
   expect((await r.demand(d.id)).approved_prompt).toBe(sha256Hex(fullPlan().executionPrompt))
   const done = await call($, 'complete', { id: d.id, pr: PR })
   expect(done.isError).toBeUndefined()
-  expect(await states(r, d.id)).toEqual(['created', 'planned', 'todo', 'doing', 'done'])
-  expect((await r.demand(d.id)).pr).toBe(PR)
+  const wt = await r.demandAt('/p-feat-csv', d.id)
+  expect(wt.history.map(h => h.to)).toEqual(['created', 'planned', 'todo', 'doing', 'done'])
+  expect(wt.pr).toBe(PR)
+  expect(r.exists(`demands/${d.id}.md`)).toBe(false) // nunca commitada em S: a cópia some
   expect(r.notifications).toHaveLength(3)
   expect(r.notifications.every(n => n.title === 'Demandas' && n.key === d.id)).toBe(true)
   expect(r.questions.map(q => q.question)).toEqual([
     `Vou planejar a ${d.id} (CSV) com o planejador. Posso começar?`,
-    `Plano da ${d.id} pronto. Aprovar e executar?`,
+    `Plano da ${d.id} pronto. Aprovar e executar? Vou criar a worktree /p-feat-csv na branch feat/csv.`,
     `PR da ${d.id} aberto: ${PR}. Marcar como Concluída e enviar a demanda para o PR?`
   ])
-  // O complete envia a demanda concluída para o PR, nesta ordem, na raiz do projeto.
+  // O complete envia a demanda concluída para o PR, nesta ordem, na worktree da branch.
   const git = r.runs.map((argv, i) => [argv, r.runCwds[i]] as const).filter(([argv]) => argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? ''))
   expect(git).toEqual([
-    [['git', 'add', `demands/${d.id}.md`], '/p'],
-    [['git', 'commit', '-m', `docs: demanda ${d.id} concluída`], '/p'],
-    [['git', 'push', '-u', 'origin', 'HEAD'], '/p']
+    [['git', 'add', `demands/${d.id}.md`], '/p-feat-csv'],
+    [['git', 'commit', '-m', `docs: demanda ${d.id} concluída`], '/p-feat-csv'],
+    [['git', 'push', '-u', 'origin', 'HEAD'], '/p-feat-csv']
   ])
   // Enquanto pergunta, `awaiting` tem a pergunta; depois volta a null.
   expect(r.awaitingAtAsk[0]?.[d.id]).toBe(r.questions[0]?.question)
-  expect((await r.demand(d.id)).awaiting).toBe(null)
+  expect(wt.awaiting).toBe(null)
 })
 
 test('diálogo fechado não muda nada e limpa aguardando', async ($, on) => {
@@ -78,7 +80,7 @@ test('diálogo fechado não muda nada e limpa aguardando', async ($, on) => {
 test('diálogo fechado na execução deixa a demanda em Planejada', async ($, on) => {
   const r = await setup(on, { answers: ['Pode planejar', DISMISS] })
   const d = await planned($)
-  const res = await call($, 'execute', { id: d.id })
+  const res = await call($, 'execute', { id: d.id, branch: 'feat/csv' })
   expect(res.text).toContain('sem aprovação')
   expect(await r.demand(d.id)).toMatchObject({ state: 'planned', awaiting: null, approved_prompt: null })
 })
@@ -113,7 +115,7 @@ test('salvar_plano sem aprovação para planejar é recusado', async ($, on) => 
 test('recusar com motivo digitado volta para Criada com a nota', async ($, on) => {
   const r = await setup(on, { answers: ['Pode planejar', 'faltou o caso de erro'] })
   const d = await planned($)
-  await call($, 'execute', { id: d.id })
+  await call($, 'execute', { id: d.id, branch: 'feat/csv' })
   expect(await r.demand(d.id)).toMatchObject({ state: 'created', planning: false })
   const last = (await r.demand(d.id)).history.at(-1)
   expect(last?.note).toBe('faltou o caso de erro')
@@ -123,7 +125,7 @@ test('recusar com motivo digitado volta para Criada com a nota', async ($, on) =
 test('Recusar pergunta o motivo', async ($, on) => {
   const r = await setup(on, { answers: ['Pode planejar', 'Recusar', 'Fora do escopo'] })
   const d = await planned($)
-  await call($, 'execute', { id: d.id })
+  await call($, 'execute', { id: d.id, branch: 'feat/csv' })
   expect(r.questions[2]).toEqual({ question: `Por que recusar o plano da ${d.id}?`, options: ['Plano incompleto', 'Fora do escopo'] })
   expect((await r.demand(d.id)).history.at(-1)?.note).toBe('Fora do escopo')
   expect((await r.demand(d.id)).state).toBe('created')
@@ -132,7 +134,7 @@ test('Recusar pergunta o motivo', async ($, on) => {
 test('Recusar e fechar a pergunta do motivo não muda nada', async ($, on) => {
   const r = await setup(on, { answers: ['Pode planejar', 'Recusar', DISMISS] })
   const d = await planned($)
-  const res = await call($, 'execute', { id: d.id })
+  const res = await call($, 'execute', { id: d.id, branch: 'feat/csv' })
   expect(res.text).toContain('sem aprovação')
   expect(await r.demand(d.id)).toMatchObject({ state: 'planned', awaiting: null })
 })
@@ -140,10 +142,10 @@ test('Recusar e fechar a pergunta do motivo não muda nada', async ($, on) => {
 test('Só aprovar deixa em To-do com o hash', async ($, on) => {
   const r = await setup(on, { answers: ['Pode planejar', 'Só aprovar (To-do)', 'Executar'] })
   const d = await planned($)
-  await call($, 'execute', { id: d.id })
+  await call($, 'execute', { id: d.id, branch: 'feat/csv' })
   expect(await r.demand(d.id)).toMatchObject({ state: 'todo', approved_prompt: sha256Hex(fullPlan().executionPrompt) })
-  await call($, 'execute', { id: d.id })
-  expect(r.questions[2]?.question).toBe(`Executar a ${d.id} agora?`)
+  await call($, 'execute', { id: d.id, branch: 'feat/csv' })
+  expect(r.questions[2]?.question).toBe(`Executar a ${d.id} agora? Vou criar a worktree /p-feat-csv na branch feat/csv.`)
   expect((await r.demand(d.id)).state).toBe('doing')
 })
 
@@ -158,7 +160,7 @@ test('executar em To-do recusa se já há outra demanda ativa', async ($, on) =>
 })
 
 test('concluir sem PR é recusado sem perguntar', async ($, on) => {
-  const r = await setup(on, { demands: [demandIn('doing', { doing_by: { ...MINE } })] })
+  const r = await setup(on, { worktrees: { '/p-feat-csv': 'feat/csv' }, demands: [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })], demandsAt: { '/p-feat-csv': [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })] } })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: ' ' })
   expect(res.isError).toBe(true)
   expect(res.text).toContain('link do PR')
@@ -173,23 +175,23 @@ test('concluir demanda em Fazendo por outra máquina é recusado', async ($, on)
 })
 
 test('push que falha deixa Concluída e pede o envio à mão', async ($, on) => {
-  const r = await setup(on, { demands: [demandIn('doing', { doing_by: { ...MINE } })], answers: ['Concluir'], gitFails: 'push' })
+  const r = await setup(on, { worktrees: { '/p-feat-csv': 'feat/csv' }, demands: [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })], demandsAt: { '/p-feat-csv': [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })] }, answers: ['Concluir'], gitFails: 'push' })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
   expect(res.isError).toBe(true)
   expect(res.text).toContain('git push -u origin HEAD')
   expect(res.text).toContain('demands/D-K3F9X2.md à mão')
-  expect((await r.demand('D-K3F9X2')).state).toBe('done')
+  expect((await r.demandAt('/p-feat-csv', 'D-K3F9X2')).state).toBe('done')
 })
 
 test('commit que falha não tenta o push', async ($, on) => {
-  const r = await setup(on, { demands: [demandIn('doing', { doing_by: { ...MINE } })], answers: ['Concluir'], gitFails: 'commit' })
+  const r = await setup(on, { worktrees: { '/p-feat-csv': 'feat/csv' }, demands: [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })], demandsAt: { '/p-feat-csv': [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })] }, answers: ['Concluir'], gitFails: 'commit' })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
   expect(res.text).toContain('git commit')
   expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(false)
 })
 
 test('modo automático conclui e envia sem perguntar', async ($, on) => {
-  const r = await setup(on, { autoApprove: true, demands: [demandIn('doing', { doing_by: { ...MINE } })] })
+  const r = await setup(on, { autoApprove: true, worktrees: { '/p-feat-csv': 'feat/csv' }, demands: [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })], demandsAt: { '/p-feat-csv': [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })] } })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
   expect(res.isError).toBeUndefined()
   expect(r.questions).toHaveLength(0)
@@ -318,3 +320,129 @@ for (const autoApprove of [false, true]) {
     expect((await r.demand('D-K3F9X2')).state).toBe('doing')
   })
 }
+
+// ---------------------------------------------------------------------------
+// Execução numa worktree (desenho aprovado, achado 5 da revisão)
+const S = '/r/app'
+const W = '/r/app-feat-csv'
+const AT_S = { cwd: S, toplevel: S }
+const OWNER = { ...MINE, folder: S }
+const worktreeRuns = (r: World) => r.runs.map((argv, i) => [argv, r.runCwds[i]] as const).filter(([argv]) => argv[0] === 'git' && argv[1] === 'worktree' && argv[2] === 'add')
+
+test('execute em To-do cria a worktree irmã num repositório comum', async ($, on) => {
+  const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], answers: ['Executar'] })
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(res.isError).toBeUndefined()
+  expect(r.questions[0]?.question).toBe(`Executar a D-K3F9X2 agora? Vou criar a worktree ${W} na branch feat/csv.`)
+  expect(worktreeRuns(r)).toEqual([[['git', 'worktree', 'add', W, '-b', 'feat/csv'], S]])
+  const d = await r.demand('D-K3F9X2')
+  expect(d).toMatchObject({ state: 'doing', branch: 'feat/csv', doing_by: OWNER })
+  expect(await r.demandAt(W, 'D-K3F9X2')).toEqual(d)
+  expect(res.text).toContain(`trabalhe em ${W}: edite por caminho absoluto ou rode os comandos com cd '${W}'`)
+  expect(res.result.worktree).toBe(W)
+})
+
+test('execute no padrão bare + worktree cria a pasta irmã com o nome da branch', async ($, on) => {
+  const r = await setup(on, { cwd: '/r/main', toplevel: '/r/main', bare: true, demands: [demandIn('todo')], answers: ['Executar'] })
+  await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(worktreeRuns(r)).toEqual([[['git', 'worktree', 'add', '/r/feat-csv', '-b', 'feat/csv'], '/r/main']])
+  expect((await r.demandAt('/r/feat-csv', 'D-K3F9X2')).state).toBe('doing')
+})
+
+test('Aprovar e executar em Planejada cria a worktree e cita worktree e branch', async ($, on) => {
+  const r = await setup(on, { ...AT_S, demands: [demandIn('planned')], answers: ['Aprovar e executar'] })
+  await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(r.questions[0]?.question).toBe(`Plano da D-K3F9X2 pronto. Aprovar e executar? Vou criar a worktree ${W} na branch feat/csv.`)
+  expect(worktreeRuns(r)).toHaveLength(1)
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing')
+})
+
+for (const [name, opts, branch, expected] of [
+  ['branch padrão main', {}, 'main', 'branch padrão'],
+  ['branch padrão do origin/HEAD', { originHead: 'trunk' }, 'trunk', 'branch padrão'],
+  ['nome de branch inválido', {}, 'feat..x', 'nome de branch inválido'],
+  ['worktree que já existe', { files: { [`${W}/README.md`]: 'x' } }, 'feat/csv', 'já existe'],
+  ['branch que já existe', { branches: ['feat/csv'] }, 'feat/csv', 'já existe'],
+  ['sem branch', {}, '', 'branch']
+] as const) {
+  test(`execute recusa ${name} antes de mudar a demanda`, async ($, on) => {
+    const r = await setup(on, { ...AT_S, ...opts, demands: [demandIn('todo')], answers: [] })
+    const res = await call($, 'execute', { id: 'D-K3F9X2', ...(branch ? { branch } : {}) })
+    expect(res.isError).toBe(true)
+    expect(res.text).toContain(expected)
+    expect(r.questions).toHaveLength(0)
+    expect(worktreeRuns(r)).toHaveLength(0)
+    expect((await r.demand('D-K3F9X2')).state).toBe('todo')
+  })
+}
+
+const doingAt = () => demandIn('doing', { doing_by: OWNER, branch: 'feat/csv' })
+
+test('complete commita e envia em W e devolve S ao HEAD (rastreado)', async ($, on) => {
+  const head = '---\nHEAD\n---\n'
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, tracked: { 'D-K3F9X2.md': head }, answers: ['Concluir'] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBeUndefined()
+  const git = r.runs.map((argv, i) => [argv, r.runCwds[i]] as const).filter(([argv]) => argv[0] === 'git' && ['add', 'commit', 'push', 'checkout'].includes(argv[1] ?? ''))
+  expect(git).toEqual([
+    [['git', 'add', 'demands/D-K3F9X2.md'], W],
+    [['git', 'commit', '-m', 'docs: demanda D-K3F9X2 concluída'], W],
+    [['git', 'push', '-u', 'origin', 'HEAD'], W],
+    [['git', 'checkout', 'HEAD', '--', 'demands/D-K3F9X2.md'], S]
+  ])
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('done')
+  expect(r.fs.files.get(`${S}/demands/D-K3F9X2.md`)).toBe(head)
+})
+
+test('complete apaga a cópia de S quando a demanda nunca foi commitada lá', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, answers: ['Concluir'] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBeUndefined()
+  expect(r.runs.some(argv => argv.join(' ') === `rm -f -- ${S}/demands/D-K3F9X2.md`)).toBe(true)
+  expect(r.exists('demands/D-K3F9X2.md')).toBe(false)
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('done')
+})
+
+test('complete recusa sem a worktree da branch', async ($, on) => {
+  const r = await setup(on, { ...AT_S, demands: [doingAt()], answers: [] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('worktree')
+  expect(r.questions).toHaveLength(0)
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing')
+})
+
+test('complete recusa com a worktree na branch padrão', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'main' }, demands: [demandIn('doing', { doing_by: OWNER, branch: 'main' })], answers: [] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('branch padrão')
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing')
+})
+
+test('pause volta as duas cópias para To-do e mantém a worktree', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, answers: ['Pausar'] })
+  await call($, 'pause', { id: 'D-K3F9X2' })
+  expect((await r.demand('D-K3F9X2')).state).toBe('todo')
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('todo')
+  expect(r.worktrees[W]).toBe('feat/csv')
+})
+
+test('modo automático cria a worktree e conclui sem perguntar', async ($, on) => {
+  const r = await setup(on, { ...AT_S, autoApprove: true, demands: [demandIn('todo')] })
+  await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('doing')
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBeUndefined()
+  expect(r.questions).toHaveLength(0)
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('done')
+})
+
+test('listar traz o Prompt de execução das demandas com plano', async ($, on) => {
+  // O /demands-next manda ler o prompt aprovado pelo list.
+  await setup(on, { demands: [demandIn('todo'), demandIn('created', { id: 'D-CCCCC1' })] })
+  const res = await call($, 'list', {})
+  const byId = Object.fromEntries(res.result.demands.map((d: any) => [d.id, d]))
+  expect(byId['D-K3F9X2'].executionPrompt).toBe(fullPlan().executionPrompt)
+  expect(byId['D-CCCCC1'].executionPrompt).toBeUndefined()
+})

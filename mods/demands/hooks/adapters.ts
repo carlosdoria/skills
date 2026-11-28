@@ -1,7 +1,7 @@
 // Adaptadores entre a API $ do Claude Code e a lib pura: porta de arquivos,
 // raiz do projeto e identidade desta máquina. O mod não tem Node: tudo por $.
 import type { EngineInterface } from 'claude-code'
-import { createStorage, resolvePath, type FsPort, type Identity, type Storage } from './lib'
+import { activeDemand, createStorage, resolvePath, type Demand, type FsPort, type Identity, type Storage } from './lib'
 
 export const UNKNOWN_WHO = 'desconhecido'
 
@@ -80,4 +80,77 @@ export async function realOf ($: EngineInterface, path: string): Promise<string 
 export async function projectStore ($: EngineInterface): Promise<{ root: string, store: Storage }> {
   const root = await projectRoot($)
   return { root, store: createStorage({ root, fs: fsFromMod($) }) }
+}
+
+export type GitResult = { exitCode: number, stdout: string, stderr: string }
+
+/** Roda um comando (git ou outro) numa pasta; falha ao iniciar vira exitCode -1. */
+export async function git ($: EngineInterface, argv: string[], cwd: string): Promise<GitResult> {
+  try {
+    const { exitCode, stdout, stderr } = await $.process.run(argv, { cwd, timeoutMs: 120_000 })
+    return { exitCode, stdout, stderr }
+  } catch (err) {
+    return { exitCode: -1, stdout: '', stderr: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** Branch atual da pasta; null fora do git ou com HEAD solto. */
+export async function currentBranch ($: EngineInterface, dir: string): Promise<string | null> {
+  const r = await git($, ['git', 'rev-parse', '--abbrev-ref', 'HEAD'], dir)
+  const name = r.stdout.trim()
+  return r.exitCode === 0 && name !== '' && name !== 'HEAD' ? name : null
+}
+
+/** Branches padrão: main, master e a do origin/HEAD. */
+export async function defaultBranches ($: EngineInterface, dir: string): Promise<Set<string>> {
+  const names = new Set(['main', 'master'])
+  const r = await git($, ['git', 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], dir)
+  if (r.exitCode === 0 && r.stdout.trim() !== '') names.add(r.stdout.trim().replace(/^origin\//, ''))
+  return names
+}
+
+/** Pasta da worktree com a branch, por `git worktree list --porcelain`; null se não há. */
+export async function worktreeOf ($: EngineInterface, dir: string, branch: string): Promise<string | null> {
+  const r = await git($, ['git', 'worktree', 'list', '--porcelain'], dir)
+  if (r.exitCode !== 0) return null
+  for (const block of r.stdout.split(/\n\s*\n/)) {
+    const path = /^worktree (.+)$/m.exec(block)?.[1]
+    const name = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1]
+    if (path && name === branch) return path.trim()
+  }
+  return null
+}
+
+/**
+ * Pasta da worktree nova, irmã da pasta da sessão S: no padrão bare + worktree,
+ * <pai de S>/<branch>; num repositório comum, <pai de S>/<nome de S>-<branch>
+ * ("/" da branch trocada por "-").
+ */
+export async function worktreePathFor ($: EngineInterface, session: string, branch: string): Promise<string> {
+  const slug = branch.replace(/\//g, '-')
+  const parent = session.slice(0, session.lastIndexOf('/')) || '/'
+  const common = (await git($, ['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], session)).stdout.trim()
+  const bare = common !== '' && (await git($, ['git', 'rev-parse', '--is-bare-repository'], common)).stdout.trim() === 'true'
+  const name = bare ? slug : `${session.slice(session.lastIndexOf('/') + 1)}-${slug}`
+  return resolvePath(parent, name)
+}
+
+export type SessionWork = { active: Demand | null, workAreas: string[], protectedRoots: string[] }
+
+/**
+ * Demanda ativa desta sessão e onde ela pode trabalhar.
+ * Sessão em S: Fazendo, mesma máquina e folder === raiz; área = S e a worktree
+ * da branch da demanda. Sessão aberta em W: Fazendo, mesma máquina e branch da
+ * demanda === branch atual da raiz; área = W, e demands/ de S também protegido.
+ */
+export async function sessionWork ($: EngineInterface, root: string, demands: Demand[], identity: Identity): Promise<SessionWork> {
+  const inS = activeDemand(demands, identity)
+  if (inS) {
+    const w = inS.branch ? await worktreeOf($, root, inS.branch) : null
+    return { active: inS, workAreas: w && w !== root ? [w] : [], protectedRoots: [] }
+  }
+  const branch = await currentBranch($, root)
+  const inW = branch === null ? undefined : demands.find(d => d.state === 'doing' && d.doing_by?.machine === identity.machine && d.branch === branch)
+  if (inW) return { active: inW, workAreas: [], protectedRoots: inW.doing_by ? [inW.doing_by.folder] : [] }
+  return { active: null, workAreas: [], protectedRoots: [] }
 }

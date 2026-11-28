@@ -3,9 +3,11 @@
 // acrescenta uma linha ao histórico.
 import type { EngineInterface, On } from 'claude-code'
 import { askUser, requestApproval } from './approval'
-import { configChangedOutsidePlugin, localIdentity, projectStore } from './adapters'
 import {
-  PLAN_SECTIONS, activeDemand, checkTransition, readPlan, transition, validatePlan, withPlan,
+  configChangedOutsidePlugin, currentBranch, defaultBranches, fsFromMod, git, localIdentity, projectStore, worktreeOf, worktreePathFor
+} from './adapters'
+import {
+  PLAN_SECTIONS, activeDemand, checkTransition, createStorage, readPlan, transition, validatePlan, withPlan,
   type Demand, type HistoryEvent, type Identity, type Plan, type State, type Storage
 } from './lib'
 
@@ -77,7 +79,11 @@ async function list ($: EngineInterface, ctx: Ctx): Promise<Answer> {
   const { demands, errors } = await ctx.store.list()
   const lines = demands.map(d => `${d.id} [${LABELS[d.state]}] ${d.title}${d.awaiting ? ' (aguardando você)' : ''}${d.planning ? ' (planejando)' : ''}`)
   for (const e of errors) lines.push(`Arquivo com erro: ${e.file}: ${e.error}`)
-  return ok(lines.length ? lines.join('\n') : 'Nenhuma demanda.', { demands: demands.map(summary), errors })
+  const withPrompt = (d: Demand) => {
+    const prompt = readPlan(d)?.executionPrompt
+    return prompt ? { ...summary(d), branch: d.branch, executionPrompt: prompt } : { ...summary(d), branch: d.branch }
+  }
+  return ok(lines.length ? lines.join('\n') : 'Nenhuma demanda.', { demands: demands.map(withPrompt), errors })
 }
 
 async function create ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
@@ -138,11 +144,45 @@ async function savePlan ($: EngineInterface, ctx: Ctx, input: Input): Promise<An
   return ok(`Plano salvo: ${d.id} está em Planejada. Peça a aprovação com mcp__demands__execute.`, summary(next))
 }
 
-function started (d: Demand): Answer {
+/** Demanda em Fazendo: a resposta diz onde trabalhar. */
+function started (d: Demand, worktree: string): Answer {
   return ok(
-    `Aprovado: ${d.id} está em Fazendo. Siga o Prompt de execução aprovado e termine com mcp__demands__complete.`,
-    { ...summary(d), executionPrompt: readPlan(d)?.executionPrompt ?? '' }
+    `Aprovado: ${d.id} está em Fazendo na branch ${d.branch}, na worktree ${worktree}. ` +
+      `A partir de agora, trabalhe em ${worktree}: edite por caminho absoluto ou rode os comandos com cd '${worktree}'. ` +
+      'Siga o Prompt de execução aprovado e termine com mcp__demands__complete.',
+    { ...summary(d), branch: d.branch, worktree, executionPrompt: readPlan(d)?.executionPrompt ?? '' }
   )
+}
+
+/** Confere a branch e calcula a worktree, antes de qualquer mudança. */
+async function prepareWorktree ($: EngineInterface, ctx: Ctx, branch: string): Promise<string> {
+  if (branch === '') refuse('informe "branch": a branch da entrega (Delivery do prompt aprovado)')
+  if ((await git($, ['git', 'check-ref-format', '--branch', branch], ctx.root)).exitCode !== 0) refuse(`nome de branch inválido: ${branch}`)
+  if ((await defaultBranches($, ctx.root)).has(branch)) refuse(`${branch} é a branch padrão; a demanda precisa de uma branch própria`)
+  if ((await git($, ['git', 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], ctx.root)).exitCode === 0) {
+    refuse(`a branch ${branch} já existe; escolha outra`)
+  }
+  const worktree = await worktreePathFor($, ctx.root, branch)
+  if (await $.fs.exists(worktree)) refuse(`a pasta ${worktree} já existe; escolha outra branch ou remova a pasta`)
+  return worktree
+}
+
+/** Grava a demanda nas raízes dadas (S e W), sem repetir. */
+async function writeCopies ($: EngineInterface, d: Demand, roots: string[]) {
+  for (const root of [...new Set(roots)]) await createStorage({ root, fs: fsFromMod($) }).write(d)
+}
+
+/** Cria a worktree a partir do HEAD de S e põe a demanda (em To-do) em Fazendo, nas duas cópias. */
+async function startWork ($: EngineInterface, ctx: Ctx, todo: Demand, branch: string, worktree: string): Promise<Answer> {
+  const added = await git($, ['git', 'worktree', 'add', worktree, '-b', branch], ctx.root)
+  if (added.exitCode !== 0) {
+    await ctx.store.write(todo)
+    const detail = (added.stderr.trim() || added.stdout.trim()).split('\n').slice(-2).join(' ')
+    return { isError: true, result: null, text: `${todo.id} ficou em To-do: não deu para criar a worktree ${worktree} (${detail}).` }
+  }
+  const doing = { ...transition(todo, 'doing', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx) }), branch }
+  await writeCopies($, doing, [ctx.root, worktree])
+  return started(doing, worktree)
 }
 
 async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
@@ -150,26 +190,35 @@ async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Ans
   inState(d, ['planned', 'todo'], 'executar')
   if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
   const identity = await ctx.identity()
+  const branch = str(input.branch).trim()
   const approval = { store: ctx.store, demand: d, autoApprove: ctx.autoApprove }
 
   if (d.state === 'todo') {
     check(checkTransition(d, 'doing', { identity, demands: (await ctx.store.list()).demands }))
-    const answer = await requestApproval($, approval, `Executar a ${d.id} agora?`, ['Executar', 'Agora não'])
+    const worktree = await prepareWorktree($, ctx, branch)
+    const answer = await requestApproval($, approval, `Executar a ${d.id} agora? Vou criar a worktree ${worktree} na branch ${branch}.`, ['Executar', 'Agora não'])
     if (answer !== 'Executar') return noApproval(d.id)
-    return started(await apply(ctx, await ctx.store.read(d.id), 'doing', { approved: approvedAs(ctx) }))
+    return startWork($, ctx, await ctx.store.read(d.id), branch, worktree)
   }
 
   check(checkTransition(d, 'todo', { identity }))
-  const answer = await requestApproval($, approval, `Plano da ${d.id} pronto. Aprovar e executar?`,
+  const worktree = await prepareWorktree($, ctx, branch)
+  const answer = await requestApproval($, approval, `Plano da ${d.id} pronto. Aprovar e executar? Vou criar a worktree ${worktree} na branch ${branch}.`,
     ['Aprovar e executar', 'Só aprovar (To-do)', 'Recusar'])
   if (answer === null) return noApproval(d.id)
 
   if (answer === 'Aprovar e executar' || answer === 'Só aprovar (To-do)') {
-    const todo = await apply(ctx, await ctx.store.read(d.id), 'todo', { approved: approvedAs(ctx) })
-    if (answer === 'Só aprovar (To-do)') return ok(`Plano aprovado: ${d.id} está em To-do.`, summary(todo))
+    const todo = transition(await ctx.store.read(d.id), 'todo', { identity, now: now(), approved: approvedAs(ctx) })
+    if (answer === 'Só aprovar (To-do)') {
+      await ctx.store.write(todo)
+      return ok(`Plano aprovado: ${d.id} está em To-do.`, summary(todo))
+    }
     const blocked = checkTransition(todo, 'doing', { identity, demands: (await ctx.store.list()).demands })
-    if (blocked !== null) return ok(`Plano aprovado: ${d.id} está em To-do, mas não iniciou: ${blocked}.`, summary(todo))
-    return started(await apply(ctx, todo, 'doing', { approved: approvedAs(ctx) }))
+    if (blocked !== null) {
+      await ctx.store.write(todo)
+      return ok(`Plano aprovado: ${d.id} está em To-do, mas não iniciou: ${blocked}.`, summary(todo))
+    }
+    return startWork($, ctx, todo, branch, worktree)
   }
 
   // "Recusar" pede o motivo; texto livre na primeira pergunta já é o motivo.
@@ -183,57 +232,81 @@ async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Ans
   return ok(`Plano recusado: ${d.id} voltou para Criada. Motivo: ${reason.trim()}`, summary(back))
 }
 
+/** Se a demanda em Fazendo é desta sessão: em S (máquina e pasta) ou em W (máquina e branch). */
+async function ownsDemand ($: EngineInterface, ctx: Ctx, d: Demand): Promise<boolean> {
+  const me = await ctx.identity()
+  if (activeDemand([d], me) !== null) return true
+  return d.doing_by?.machine === me.machine && !!d.branch && (await currentBranch($, ctx.root)) === d.branch
+}
+
 async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
   const d = await ctx.store.read(requireText(input, 'id'))
   inState(d, ['doing'], 'concluir')
   if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
-  const identity = await ctx.identity()
-  if (activeDemand([d], identity) === null) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; conclua de lá.`)
+  if (!(await ownsDemand($, ctx, d))) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; conclua de lá.`)
+  if (!d.branch) refuse(`${d.id} não tem branch registrada; não sei em que worktree concluir`)
+  const worktree: string = (await worktreeOf($, ctx.root, d.branch as string)) ??
+    refuse(`não achei a worktree da branch ${d.branch}; ela precisa existir para concluir ${d.id}`)
+  const wBranch = await currentBranch($, worktree)
+  if (wBranch === null || (await defaultBranches($, worktree)).has(wBranch)) {
+    refuse(`a worktree ${worktree} está na branch padrão (${wBranch ?? 'sem branch'}); a demanda conclui na branch ${d.branch}`)
+  }
   const pr = str(input.pr).trim()
-  check(checkTransition(d, 'done', { identity, pr }))
+  check(checkTransition(d, 'done', { identity: await ctx.identity(), pr }))
   const answer = await requestApproval($, { store: ctx.store, demand: d, autoApprove: ctx.autoApprove },
     `PR da ${d.id} aberto: ${pr}. Marcar como Concluída e enviar a demanda para o PR?`, ['Concluir', 'Ainda não'])
   if (answer !== 'Concluir') return noApproval(d.id)
-  const done = await apply(ctx, await ctx.store.read(d.id), 'done', { approved: approvedAs(ctx), pr })
 
-  // Sem demanda ativa a trava fecha o commit do agente; quem envia a demanda
-  // concluída para o PR é o próprio plugin, por $.process.run (fora da trava).
+  // Na worktree: grava Concluída e envia para o PR. Sem demanda ativa a trava
+  // fecha o commit do agente; quem envia é o plugin, por $.process.run.
+  const done = transition(await ctx.store.read(d.id), 'done', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), pr })
+  await writeCopies($, done, [worktree])
   const file = `demands/${d.id}.md`
   for (const argv of [['git', 'add', file], ['git', 'commit', '-m', `docs: demanda ${d.id} concluída`], ['git', 'push', '-u', 'origin', 'HEAD']]) {
-    const failure = await runGit($, ctx, argv)
+    const failure = await runGit($, worktree, argv)
     if (failure !== null) {
       return {
         isError: true,
         result: null,
-        text: `${d.id} está Concluída no arquivo, mas \`${argv.join(' ')}\` falhou (${failure}). ` +
-          `Peça ao usuário para commitar e enviar ${file} à mão: o agente não consegue, a trava está fechada.`
+        text: `${d.id} está Concluída em ${worktree}, mas \`${argv.join(' ')}\` falhou (${failure}). ` +
+          `Peça ao usuário para commitar e enviar ${file} à mão nessa worktree: o agente não consegue, a trava está fechada.`
       }
     }
   }
-  return ok(`Concluída: ${d.id}, com o PR ${pr}. ${file} foi commitado e enviado para o PR.`, summary(done))
+
+  // Em S: a cópia volta ao HEAD (a main mostra To-do até o merge) ou some, se nunca foi commitada.
+  const session = d.doing_by?.folder
+  if (session && session !== worktree) {
+    const inHead = (await git($, ['git', 'cat-file', '-e', `HEAD:${file}`], session)).exitCode === 0
+    const argv = inHead ? ['git', 'checkout', 'HEAD', '--', file] : ['rm', '-f', '--', `${session}/${file}`]
+    const failure = await runGit($, session, argv)
+    if (failure !== null) {
+      return { isError: true, result: null, text: `${d.id} foi concluída e enviada, mas \`${argv.join(' ')}\` falhou em ${session} (${failure}). Rode esse comando à mão em ${session}.` }
+    }
+  }
+  return ok(`Concluída: ${d.id}, com o PR ${pr}. ${file} foi commitado e enviado na worktree ${worktree}.`, { ...summary(done), worktree })
 }
 
-/** Roda um comando git na raiz do projeto; devolve o motivo da falha ou null. */
-async function runGit ($: EngineInterface, ctx: Ctx, argv: string[]): Promise<string | null> {
-  try {
-    const { exitCode, stderr, stdout } = await $.process.run(argv, { cwd: ctx.root, timeoutMs: 120_000 })
-    if (exitCode === 0) return null
-    const detail = (stderr.trim() || stdout.trim()).split('\n').slice(-3).join(' ').slice(0, 300)
-    return `saída ${exitCode}${detail ? `: ${detail}` : ''}`
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err)
-  }
+/** Roda um comando numa pasta; devolve o motivo da falha ou null. */
+async function runGit ($: EngineInterface, cwd: string, argv: string[]): Promise<string | null> {
+  const r = await git($, argv, cwd)
+  if (r.exitCode === 0) return null
+  const detail = (r.stderr.trim() || r.stdout.trim()).split('\n').slice(-3).join(' ').slice(0, 300)
+  return `saída ${r.exitCode}${detail ? `: ${detail}` : ''}`
 }
 
 async function pause ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
   const d = await ctx.store.read(requireText(input, 'id'))
   inState(d, ['doing'], 'pausar')
-  if (activeDemand([d], await ctx.identity()) === null) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; pause de lá.`)
+  if (!(await ownsDemand($, ctx, d))) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; pause de lá.`)
   const reason = str(input.reason).trim()
   const answer = await requestApproval($, { store: ctx.store, demand: d, autoApprove: ctx.autoApprove },
     `Pausar a ${d.id} e voltar para To-do?`, ['Pausar', 'Continuar'])
   if (answer !== 'Pausar') return noApproval(d.id)
-  const paused = await apply(ctx, await ctx.store.read(d.id), 'todo', { approved: approvedAs(ctx), ...(reason ? { note: reason } : {}) })
+  const paused = transition(await ctx.store.read(d.id), 'todo', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), ...(reason ? { note: reason } : {}) })
+  // As duas cópias (S e W) voltam para To-do; a worktree e a branch ficam.
+  const worktree = d.branch ? await worktreeOf($, ctx.root, d.branch) : null
+  await writeCopies($, paused, [ctx.root, ...(d.doing_by?.folder ? [d.doing_by.folder] : []), ...(worktree ? [worktree] : [])])
   return ok(`Pausada: ${d.id} voltou para To-do.`, summary(paused))
 }
 
@@ -241,7 +314,7 @@ const ID = { type: 'string', description: 'Id da demanda, como D-K3F9X2.' }
 const TEXT = (description: string) => ({ type: 'string', description })
 
 export const TOOLS = [
-  { name: 'list', description: 'Lista as demandas do projeto com estado, e os arquivos de demanda com erro.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'list', description: 'Lista as demandas do projeto com estado, branch e o Prompt de execução de quem tem plano, e os arquivos de demanda com erro.', inputSchema: { type: 'object', properties: {} } },
   {
     name: 'create',
     description: 'Cria uma demanda em Criada. Não pede aprovação.',
@@ -279,17 +352,17 @@ export const TOOLS = [
   },
   {
     name: 'execute',
-    description: 'Pede aprovação do plano e da execução, guarda o hash do prompt aprovado e move para To-do e Fazendo.',
-    inputSchema: { type: 'object', properties: { id: ID }, required: ['id'] }
+    description: 'Pede aprovação do plano e da execução, guarda o hash do prompt aprovado, move para To-do e Fazendo e cria a worktree da branch, irmã da pasta da sessão. Chamado pela etapa 2 do Prompt de execução, com a branch de Delivery.',
+    inputSchema: { type: 'object', properties: { id: ID, branch: TEXT('Branch da entrega (Delivery do prompt aprovado); não pode ser a branch padrão.') }, required: ['id', 'branch'] }
   },
   {
     name: 'complete',
-    description: 'Com o PR aberto e a verificação passando, pede aprovação, move a demanda de Fazendo para Concluída e commita e envia demands/<id>.md para a branch do PR.',
+    description: 'Com o PR aberto e a verificação passando, pede aprovação, grava a demanda Concluída na worktree da branch, commita e envia demands/<id>.md para o PR e devolve a cópia da pasta da sessão ao HEAD.',
     inputSchema: { type: 'object', properties: { id: ID, pr: TEXT('Link do PR.') }, required: ['id', 'pr'] }
   },
   {
     name: 'pause',
-    description: 'Pede aprovação e volta a demanda de Fazendo para To-do.',
+    description: 'Pede aprovação e volta a demanda de Fazendo para To-do (nas cópias da pasta da sessão e da worktree; a worktree fica).',
     inputSchema: { type: 'object', properties: { id: ID, reason: TEXT('Motivo da pausa (opcional).') }, required: ['id'] }
   }
 ] as const

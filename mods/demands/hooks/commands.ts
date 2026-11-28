@@ -63,7 +63,7 @@ async function next ($: EngineInterface): Promise<Reply> {
   if (todo) {
     return {
       text: `Próxima: ${todo.id} (${todo.title}), em To-do.`,
-      context: [`Execute a demanda ${todo.id}: chame mcp__demands__execute com id ${todo.id} e siga o Prompt de execução aprovado.`]
+      context: [`Execute a demanda ${todo.id}: leia o Prompt de execução aprovado (seção Plan > Execution prompt da demanda, via mcp__demands__list) e siga-o; a etapa 2 chama mcp__demands__execute com o id e a branch de Delivery.`]
     }
   }
   const created = demands.find(d => d.state === 'created')

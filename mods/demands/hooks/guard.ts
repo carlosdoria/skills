@@ -2,7 +2,7 @@
 // gravam sem demanda em Fazendo desta máquina e pasta. Se falhar, nega.
 import type { EngineInterface, On } from 'claude-code'
 import { decideLock, detectSensitive, expandHome, parseTerms, resolvePath } from './lib'
-import { localIdentity, projectStore, realOf } from './adapters'
+import { localIdentity, projectStore, realOf, sessionWork } from './adapters'
 
 const PREFIX = 'demands: '
 const FAILED = 'demands: a trava falhou e negou por segurança.'
@@ -86,6 +86,8 @@ async function judge ($: EngineInterface, e: Input): Promise<string | null> {
   const root = (await realOf($, rawRoot)) ?? rawRoot
 
   const { demands, errors } = await store.list()
+  const identity = await localIdentity($, rawRoot)
+  const work = await sessionWork($, rawRoot, demands, identity)
   const base = {
     isEnabled: true,
     tool: e.tool,
@@ -94,7 +96,10 @@ async function judge ($: EngineInterface, e: Input): Promise<string | null> {
     cwd,
     home,
     demands,
-    identity: await localIdentity($, rawRoot),
+    identity,
+    hasActive: work.active !== null,
+    workAreas: work.workAreas,
+    protectedRoots: work.protectedRoots,
     pluginDir,
     settings: `${home}/.claude/settings.json`,
     readOnly: await isPlanner($, e.agentId)

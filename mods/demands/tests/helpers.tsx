@@ -63,6 +63,20 @@ type Options = {
   configChange?: 'modified' | 'untracked'
   /** Qual comando git do complete falha (add, commit ou push). */
   gitFails?: 'add' | 'commit' | 'push'
+  /** Repositório no padrão bare + worktree (git common dir bare). */
+  bare?: boolean
+  /** Branch atual da raiz do repositório principal. */
+  rootBranch?: string
+  /** Worktrees que já existem: pasta -> branch. */
+  worktrees?: Record<string, string>
+  /** Branches que já existem, além das das worktrees. */
+  branches?: readonly string[]
+  /** Branch para onde aponta origin/HEAD. */
+  originHead?: string
+  /** Conteúdo de demands/<arquivo> no HEAD da raiz (arquivos rastreados). */
+  tracked?: Record<string, string>
+  /** Demandas gravadas em outras raízes (ex.: na worktree): raiz -> demandas. */
+  demandsAt?: Record<string, Demand[]>
   /** Simula o processo do dashboard: 'alive' fica rodando, 'exits' termina logo. */
   spawn?: 'alive' | 'exits'
 }
@@ -83,6 +97,11 @@ export async function setup (on: On, options: Options = {}) {
   }
   for (const d of options.demands ?? []) await w.store.write(d)
   for (const [name, text] of Object.entries(options.extras ?? {})) await w.fs.write(`${w.root}/demands/${name}`, text)
+  for (const [at, list] of Object.entries(options.demandsAt ?? {})) {
+    const other = createStorage({ root: at, fs: w.fs })
+    if (!options.withoutConfig) await other.init()
+    for (const d of list) await other.write(d)
+  }
   return w
 }
 
@@ -92,9 +111,13 @@ function world (on: On, options: Options) {
   const toplevel = options.toplevel === undefined ? '/p' : options.toplevel
   const under = (dir: string, base: string) => dir === base || dir.startsWith(base.replace(/\/+$/, '') + '/')
   /** Toplevel do git para uma pasta: repositório aninhado mais fundo, senão o principal. */
+  /** Worktrees: pasta -> branch (a do repositório principal incluída). */
+  const worktrees: Record<string, string> = { ...(toplevel !== null ? { [toplevel]: options.rootBranch ?? 'main' } : {}), ...(options.worktrees ?? {}) }
+  const branches = new Set([...(options.branches ?? []), ...Object.values(worktrees)])
   const toplevelOf = (dir: string): string | null => {
-    const nested = Object.keys(options.repos ?? {}).filter(k => under(dir, k)).sort((a, b) => b.length - a.length)[0]
-    if (nested) return options.repos![nested]!
+    const repos = { ...Object.fromEntries(Object.keys(worktrees).map(k => [k, k])), ...(options.repos ?? {}) }
+    const nested = Object.keys(repos).filter(k => k !== toplevel && under(dir, k)).sort((a, b) => b.length - a.length)[0]
+    if (nested) return repos[nested]!
     return toplevel !== null && under(dir, toplevel) ? toplevel : null
   }
   const root = toplevelOf(sessionRoot) ?? sessionRoot
@@ -151,19 +174,61 @@ function world (on: On, options: Options) {
     runs.push(argv)
     runCwds.push(e.init?.cwd)
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
-    const fail = (stderr: string) => ({ value: { exitCode: 128, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    const fail = (stderr: string, exitCode = 128) => ({ value: { exitCode, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })
     const line = argv.join(' ')
-    const here = toplevelOf(e.init?.cwd ?? cwd)
+    const dir = e.init?.cwd ?? cwd
+    const here = toplevelOf(dir)
+    if (argv[0] === 'git' && argv[1] === 'check-ref-format' && argv[2] === '--branch') {
+      return /\.\.|\s|^-|~|\^|:|\\|@\{|\/$|\.lock$/.test(argv[3] ?? '') || !argv[3] ? fail('fatal: not a valid branch name', 1) : ok(argv[3] + '\n')
+    }
+    if (line === 'git symbolic-ref --short refs/remotes/origin/HEAD') return options.originHead ? ok(`origin/${options.originHead}\n`) : fail('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref')
+    if (argv[0] === 'git' && argv[1] === 'rev-parse' && argv[2] === '--verify' && argv[3] === '--quiet') {
+      return branches.has((argv[4] ?? '').replace(/^refs\/heads\//, '')) ? ok('abc\n') : fail('', 1)
+    }
+    if (line === 'git rev-parse --is-bare-repository') return ok(options.bare && !dir.endsWith('/.git') ? 'true\n' : 'false\n')
+    if (line === 'git rev-parse --abbrev-ref HEAD') return here !== null && worktrees[here] ? ok(worktrees[here] + '\n') : fail('fatal: not a git repository')
+    if (line === 'git worktree list --porcelain') {
+      if (here === null) return fail('fatal: not a git repository')
+      return ok(Object.entries(worktrees).map(([path, branch]) => `worktree ${path}\nHEAD abc\nbranch refs/heads/${branch}\n`).join('\n'))
+    }
+    if (argv[0] === 'git' && argv[1] === 'worktree' && argv[2] === 'add' && argv[4] === '-b') {
+      const [path, branch] = [argv[3]!, argv[5]!]
+      if (branches.has(branch)) return fail(`fatal: a branch named '${branch}' already exists`)
+      if ([...fs.files.keys()].some(k => under(k, path))) return fail(`fatal: '${path}' already exists`)
+      worktrees[path] = branch
+      branches.add(branch)
+      // A worktree nasce do HEAD: config e demandas rastreadas.
+      const config = fs.files.get(`${here}/demands/config.json`)
+      if (config !== undefined) fs.files.set(`${path}/demands/config.json`, config)
+      for (const [name, text] of Object.entries(options.tracked ?? {})) fs.files.set(`${path}/demands/${name}`, text)
+      return ok('')
+    }
+    if (argv[0] === 'git' && argv[1] === 'cat-file' && argv[2] === '-e') {
+      const name = (argv[3] ?? '').replace(/^HEAD:demands\//, '')
+      return name in (options.tracked ?? {}) ? ok('') : fail('fatal: path does not exist in HEAD', 1)
+    }
+    if (argv[0] === 'git' && argv[1] === 'checkout' && argv[2] === 'HEAD' && argv[3] === '--') {
+      const name = (argv[4] ?? '').replace(/^demands\//, '')
+      const text = (options.tracked ?? {})[name]
+      if (text === undefined || here === null) return fail(`error: pathspec '${argv[4]}' did not match`, 1)
+      fs.files.set(`${here}/demands/${name}`, text)
+      return ok('')
+    }
+    if (argv[0] === 'rm' && argv[1] === '-f' && argv[2] === '--') {
+      for (const path of argv.slice(3)) fs.files.delete(path)
+      return ok('')
+    }
     if (line === 'git rev-parse --show-toplevel') return here === null ? fail('fatal: not a git repository') : ok(here + '\n')
     if (line === 'git config user.name') return options.userName === null || here === null ? fail('') : ok((options.userName ?? 'voce') + '\n')
     if (line === 'hostname -s') return ok((options.hostname ?? 'mac-a') + '\n')
     if (argv[0] === 'open') return ok('')
     if (line === 'git rev-parse --path-format=absolute --git-common-dir') {
-      const dir = e.init?.cwd ?? cwd
       const commons = { [SKILLS_ROOT]: SKILLS_COMMON, ...(options.commonDirs ?? {}) }
       const key = Object.keys(commons).filter(k => under(dir, k)).sort((a, b) => b.length - a.length)[0]
       if (key) return ok(commons[key] + '\n')
-      return here === null ? fail('fatal: not a git repository') : ok(`${here}/.git\n`)
+      if (here === null) return fail('fatal: not a git repository')
+      if (options.bare) return ok(`${toplevel!.replace(/\/[^/]+$/, '')}/.bare\n`)
+      return ok(`${toplevel}/.git\n`)
     }
     if (line === 'git ls-files --error-unmatch demands/config.json') {
       if (here === null) return fail('fatal: not a git repository (or any of the parent directories): .git')
@@ -218,11 +283,14 @@ function world (on: On, options: Options) {
     notifications,
     runs,
     runCwds,
+    worktrees,
     spawns,
     commands,
     tools,
     /** Lê a demanda direto do arquivo em memória. */
     async demand (id: string) { return store.read(id) },
+    /** Lê a demanda gravada em outra raiz (ex.: a worktree). */
+    async demandAt (at: string, id: string) { return createStorage({ root: at, fs }).read(id) },
     exists (rel: string) { return fs.files.has(`${root}/${rel}`) }
   }
 }

@@ -69,8 +69,8 @@ export function isInsideWorkArea (path, e) {
 
 const isSettingsFile = (path, base) => !!base && same(dirOf(path), resolvePath(base, '.claude')) && /^settings[^/]*\.json$/i.test(baseOf(path))
 
-/** Pastas com demands/ protegido: a raiz e as áreas extras (worktrees). */
-const demandRoots = ctx => [ctx.root, ...(ctx.workAreas ?? [])]
+/** Pastas com demands/ protegido: a raiz, as áreas extras (worktrees) e as raízes só protegidas. */
+const demandRoots = ctx => [ctx.root, ...(ctx.workAreas ?? []), ...(ctx.protectedRoots ?? [])]
 
 /** Qual mensagem vale para um caminho protegido, ou null. */
 function protectedPath (path, ctx) {
@@ -494,7 +494,8 @@ function homeOf (settings) {
  * @param {{
  *   isEnabled: boolean, tool: string, path?: string, command?: string,
  *   root: string, cwd?: string, home?: string, demands: Demand[], identity: Identity,
- *   pluginDir: string, settings: string, readOnly?: boolean, workAreas?: string[]
+ *   pluginDir: string, settings: string, readOnly?: boolean, workAreas?: string[],
+ *   protectedRoots?: string[], hasActive?: boolean
  * }} e `path` relativo é resolvido a partir de `cwd` (padrão: `root`); comandos
  *   que gravam com `cwd` fora da área de trabalho (isInsideWorkArea) são negados
  * @returns {{ allow: true } | { deny: string }}
@@ -507,9 +508,11 @@ export function decideLock (e) {
     home: e.home ?? homeOf(e.settings),
     pluginDir: e.pluginDir,
     settings: e.settings,
-    workAreas: e.workAreas ?? []
+    workAreas: e.workAreas ?? [],
+    protectedRoots: e.protectedRoots ?? []
   }
-  const hasActive = !e.readOnly && activeDemand(e.demands ?? [], e.identity) !== null
+  // `hasActive` vem pronto quando quem chama decide a demanda ativa (worktree).
+  const hasActive = !e.readOnly && (e.hasActive ?? activeDemand(e.demands ?? [], e.identity) !== null)
 
   if (EDIT_TOOLS.has(e.tool)) {
     if (e.path !== undefined && e.path !== null && e.path !== '') {

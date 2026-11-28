@@ -202,3 +202,35 @@ test('segredo numa worktree irmã do repositório do plugin é negado', async ($
   expect((await $.tool.call({ tool: 'Write', file_path: `${shout}/docs/novo/a.md`, content: FAKE_AWS } as never)).deny).toContain('AKIA…')
   expect(await $.tool.call({ tool: 'Write', file_path: `${sibling}/README.md`, content: 'texto comum' } as never)).not.toHaveProperty('deny')
 })
+
+// Execução numa worktree (desenho aprovado)
+const S = '/r/app'
+const W = '/r/app-feat-csv'
+const doingIn = (branch = 'feat/csv') => demandIn('doing', { doing_by: { ...MINE, folder: S }, branch })
+
+test('sessão em S libera a worktree da demanda e protege demands/ nela', async ($, on) => {
+  await setup(on, { sessionRoot: S, cwd: W, toplevel: S, worktrees: { [W]: 'feat/csv' }, demands: [doingIn()] })
+  expect(await bash($, 'touch x')).not.toHaveProperty('deny')
+  expect(await edit($, `${W}/src/a.ts`)).not.toHaveProperty('deny')
+  expect((await edit($, `${W}/demands/D-K3F9X2.md`)).deny).toContain('ferramentas do plugin')
+  expect((await bash($, 'echo x > demands/config.json')).deny).toContain('só é editado por você')
+  expect((await bash($, 'rm -rf .')).deny).toContain('ferramentas do plugin')
+})
+
+test('sessão em S nega o terminal numa worktree que não é da demanda', async ($, on) => {
+  await setup(on, { sessionRoot: S, cwd: '/r/app-outra', toplevel: S, worktrees: { [W]: 'feat/csv', '/r/app-outra': 'feat/outra' }, demands: [doingIn()] })
+  expect((await bash($, 'touch x')).deny).toContain('fora da pasta do projeto')
+})
+
+test('sessão aberta direto em W libera W pela branch da demanda', async ($, on) => {
+  await setup(on, { sessionRoot: W, cwd: W, toplevel: S, worktrees: { [W]: 'feat/csv' }, demands: [doingIn()] })
+  expect(await edit($, `${W}/src/a.ts`)).not.toHaveProperty('deny')
+  expect(await bash($, 'touch x')).not.toHaveProperty('deny')
+  expect((await edit($, `${W}/demands/config.json`)).deny).toContain('só é editado por você')
+  expect((await edit($, `${S}/demands/config.json`)).deny).toContain('só é editado por você')
+})
+
+test('sessão em W com outra branch continua fechada', async ($, on) => {
+  await setup(on, { sessionRoot: W, cwd: W, toplevel: S, worktrees: { [W]: 'feat/outra' }, demands: [doingIn()] })
+  expect((await edit($, `${W}/src/a.ts`)).deny).toContain('/demands-next')
+})

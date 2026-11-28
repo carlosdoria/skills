@@ -16,7 +16,7 @@ test('os 5 comandos são registrados como demands-<name>', async ($, on) => {
 test('proxima prefere To-do e devolve contexto', async ($, on) => {
   await setup(on, { demands: [oldCreated(), newTodo()] })
   const r = await run($, 'demands-next')
-  expect(r.context?.[0]).toBe(`Execute a demanda ${newTodo().id}: chame mcp__demands__execute com id ${newTodo().id} e siga o Prompt de execução aprovado.`)
+  expect(r.context?.[0]).toBe(`Execute a demanda ${newTodo().id}: leia o Prompt de execução aprovado (seção Plan > Execution prompt da demanda, via mcp__demands__list) e siga-o; a etapa 2 chama mcp__demands__execute com o id e a branch de Delivery.`)
   expect(r.text).toContain(newTodo().id)
 })
 

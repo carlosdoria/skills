@@ -50,7 +50,8 @@ export type Finding = { type: 'secret' | 'term', rule: string, excerpt: string }
 export type LockInput = {
   isEnabled: boolean, tool: string, path?: string, command?: string,
   root: string, cwd?: string, home?: string, demands: Demand[], identity: Identity,
-  pluginDir: string, settings: string, readOnly?: boolean, workAreas?: string[]
+  pluginDir: string, settings: string, readOnly?: boolean, workAreas?: string[],
+  protectedRoots?: string[], hasActive?: boolean
 }
 
 export const createStorage: (options: { root: string, fs: FsPort }) => Storage = storageMod.createStorage
