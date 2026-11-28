@@ -53,6 +53,8 @@ type Options = {
   hostname?: string
   /** Faz fs.* falhar, para testar a negação por falha. */
   brokenFs?: boolean
+  /** Links simbólicos: caminho do link -> destino. */
+  links?: Record<string, string>
   /** demands/config.json com mudança fora do HEAD: alterado ou não rastreado. */
   configChange?: 'modified' | 'untracked'
   /** Qual comando git do complete falha (add, commit ou push). */
@@ -92,6 +94,17 @@ function world (on: On, options: Options) {
     return toplevel !== null && under(dir, toplevel) ? toplevel : null
   }
   const root = toplevelOf(sessionRoot) ?? sessionRoot
+  const links = options.links ?? {}
+  /** Caminho com todos os links seguidos, como realpath. */
+  const realOf = (path: string): string => {
+    let p = path
+    for (let n = 0; n < 10; n++) {
+      const link = Object.keys(links).filter(k => under(p, k)).sort((a, b) => b.length - a.length)[0]
+      if (!link) return p
+      p = links[link]! + p.slice(link.length)
+    }
+    return p
+  }
   const fs = memoryFs(options.files ?? {})
   const store = createStorage({ root, fs })
   const answers = [...(options.answers ?? [])]
@@ -114,7 +127,15 @@ function world (on: On, options: Options) {
 
   on('fs.read', async (_, e) => { failFs(); return { value: await fs.read(e.path) } })
   on('fs.write', async (_, e) => { failFs(); await fs.write(e.path, e.text); return { value: undefined } })
-  on('fs.exists', async (_, e) => { failFs(); return { value: await fs.exists(e.path) } })
+  const existsReal = async (path: string) => path === '/' || await fs.exists(path)
+  on('fs.exists', async (_, e) => { failFs(); return { value: e.path in links || await existsReal(realOf(e.path)) } })
+  on('fs.stat', async (_, e) => {
+    failFs()
+    const real = realOf(e.path)
+    if (!(e.path in links) && !(await existsReal(real))) throw new Error(`ENOENT: ${e.path}`)
+    const kind = fs.files.has(real) ? 'file' as const : 'dir' as const
+    return { value: { kind, size: 0, mtimeMs: 0, isLink: e.path in links, ...(e.resolve ? { realPath: real } : {}) } }
+  })
   on('fs.list', async (_, e) => {
     failFs()
     const names = await fs.list(e.path)

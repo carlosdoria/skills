@@ -172,3 +172,18 @@ test('terminal: expansões, git que desfaz e settings*.json ficam fechados', asy
   expect((await $.tool.call({ tool: 'Write', file_path: '/p/.claude/settings.local.json', content: '{}' } as never)).deny).toContain('settings')
   expect(await bash($, 'git add demands/D-K3F9X2.md && git commit -m x')).not.toHaveProperty('deny')
 })
+
+test('Write em ~/.claude/settings.json é negado', async ($, on) => {
+  // Item 4 da revisão: "~" é expandido antes de aplicar a regra.
+  await setup(on, { demands: [active()] })
+  expect((await $.tool.call({ tool: 'Write', file_path: '~/.claude/settings.json', content: '{}' } as never)).deny).toContain('settings')
+})
+
+test('Write por um link simbólico para demands/ é negado', async ($, on) => {
+  // Item 4 da revisão: o caminho é resolvido seguindo os links que já existem.
+  await setup(on, { demands: [active()], links: { '/p/atalho': '/p/demands', '/p/cfg.json': '/p/demands/config.json' } })
+  expect((await $.tool.call({ tool: 'Write', file_path: '/p/atalho/D-K3F9X2.md', content: 'x' } as never)).deny).toContain('ferramentas do plugin')
+  expect((await $.tool.call({ tool: 'Write', file_path: '/p/atalho/novo/D-NOVO00.md', content: 'x' } as never)).deny).toContain('ferramentas do plugin')
+  expect((await edit($, '/p/cfg.json')).deny).toContain('só é editado por você')
+  expect(await edit($, '/p/src/a.ts')).not.toHaveProperty('deny')
+})

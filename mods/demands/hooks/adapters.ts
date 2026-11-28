@@ -1,7 +1,7 @@
 // Adaptadores entre a API $ do Claude Code e a lib pura: porta de arquivos,
 // raiz do projeto e identidade desta máquina. O mod não tem Node: tudo por $.
 import type { EngineInterface } from 'claude-code'
-import { createStorage, type FsPort, type Identity, type Storage } from './lib'
+import { createStorage, resolvePath, type FsPort, type Identity, type Storage } from './lib'
 
 export const UNKNOWN_WHO = 'desconhecido'
 
@@ -57,6 +57,23 @@ export async function configChangedOutsidePlugin ($: EngineInterface, root: stri
   if (tracked.exitCode !== 0) return !/not a git repository/i.test(tracked.stderr)
   const diff = await $.process.run(['git', 'diff', '--quiet', 'HEAD', '--', file], { cwd: root, timeoutMs: 10_000 })
   return diff.exitCode !== 0
+}
+
+/**
+ * Caminho real: segue os links simbólicos da parte que já existe (o arquivo
+ * ou a pasta mais funda que existe) e acrescenta o resto. Null quando o
+ * engine não diz onde o caminho cai: quem chama nega.
+ */
+export async function realOf ($: EngineInterface, path: string): Promise<string | null> {
+  let existing = resolvePath('/', path)
+  const rest: string[] = []
+  while (existing !== '/' && !(await $.fs.exists(existing))) {
+    rest.unshift(existing.slice(existing.lastIndexOf('/') + 1))
+    existing = existing.slice(0, existing.lastIndexOf('/')) || '/'
+  }
+  const { realPath } = await $.fs.stat(existing, { resolve: true })
+  if (!realPath) return null
+  return resolvePath(realPath, rest.join('/'))
 }
 
 /** Armazenamento das demandas na raiz do projeto atual. */

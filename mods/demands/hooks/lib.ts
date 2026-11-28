@@ -49,7 +49,7 @@ export type Storage = {
 export type Finding = { type: 'secret' | 'term', rule: string, excerpt: string }
 export type LockInput = {
   isEnabled: boolean, tool: string, path?: string, command?: string,
-  root: string, cwd?: string, demands: Demand[], identity: Identity,
+  root: string, cwd?: string, home?: string, demands: Demand[], identity: Identity,
   pluginDir: string, settings: string, readOnly?: boolean, workAreas?: string[]
 }
 
@@ -67,6 +67,7 @@ export const transition: (d: Demand, to: State, meta: { identity: Identity, now:
 export const MESSAGES: Readonly<Record<'noDemand' | 'demandsViaPluginOnly' | 'configUserOnly' | 'plugin' | 'commitWithoutDemand' | 'outsideProject', string>> = lockMod.MESSAGES
 export const isInsideWorkArea: (path: string, e: { root: string, workAreas?: string[] }) => boolean = lockMod.isInsideWorkArea
 export const resolvePath: (base: string, path: string) => string = lockMod.resolvePath
+export const expandHome: (path: string, home: string | null | undefined) => string = lockMod.expandHome
 export const decideLock: (e: LockInput) => { allow: true } | { deny: string } = lockMod.decideLock
 
 export const detectSensitive: (text: string, terms?: string[]) => Finding[] = sensitiveMod.detectSensitive
