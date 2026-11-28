@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Barra commits com segredos ou termos proibidos nos arquivos staged.
+# Liga-se uma vez por clone: git config core.hooksPath .githooks
+# Precisa só do Node. Os termos proibidos ficam em ~/.config/skills/forbidden-terms.txt.
+set -eu
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-commit: Node não encontrado; sem ele não dá para procurar segredos e termos proibidos." >&2
+  echo "pre-commit: instale o Node 18 ou mais novo e tente de novo." >&2
+  exit 1
+fi
+
+root=$(git rev-parse --show-toplevel)
+exec node "$root/mods/demands/bin/check-sensitive.mjs" --staged
