@@ -288,3 +288,21 @@ test('se a checagem do config falhar, as ferramentas ficam adiadas', async ($, o
   expect(r.tools).toHaveLength(8)
   expect(r.tools.every(t => t.isDeferred === true)).toBe(true)
 })
+
+test('execute recusa se o config mudou fora do plugin', async ($, on) => {
+  // Item 3d da revisão: defesa em profundidade contra config alterado à revelia.
+  const r = await setup(on, { demands: [demandIn('todo')], configChange: 'modified', answers: [] })
+  const res = await call($, 'execute', { id: 'D-K3F9X2' })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('o config das demandas mudou fora do plugin; só o usuário edita')
+  expect(r.questions).toHaveLength(0)
+  expect((await r.demand('D-K3F9X2')).state).toBe('todo')
+})
+
+test('complete recusa se o config não está no HEAD', async ($, on) => {
+  const r = await setup(on, { demands: [demandIn('doing', { doing_by: { ...MINE } })], configChange: 'untracked', answers: [] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('o config das demandas mudou fora do plugin')
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing')
+})

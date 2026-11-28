@@ -53,6 +53,8 @@ type Options = {
   hostname?: string
   /** Faz fs.* falhar, para testar a negação por falha. */
   brokenFs?: boolean
+  /** demands/config.json com mudança fora do HEAD: alterado ou não rastreado. */
+  configChange?: 'modified' | 'untracked'
   /** Qual comando git do complete falha (add, commit ou push). */
   gitFails?: 'add' | 'commit' | 'push'
   /** Simula o processo do dashboard: 'alive' fica rodando, 'exits' termina logo. */
@@ -131,6 +133,13 @@ function world (on: On, options: Options) {
     if (line === 'git config user.name') return options.userName === null || here === null ? fail('') : ok((options.userName ?? 'voce') + '\n')
     if (line === 'hostname -s') return ok((options.hostname ?? 'mac-a') + '\n')
     if (argv[0] === 'open') return ok('')
+    if (line === 'git ls-files --error-unmatch demands/config.json') {
+      if (here === null) return fail('fatal: not a git repository (or any of the parent directories): .git')
+      return options.configChange === 'untracked' ? { value: { ...fail("error: pathspec 'demands/config.json' did not match").value, exitCode: 1 } } : ok('demands/config.json\n')
+    }
+    if (line === 'git diff --quiet HEAD -- demands/config.json') {
+      return options.configChange === 'modified' ? { value: { ...fail('').value, exitCode: 1 } } : ok('')
+    }
     if (argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? '')) {
       return options.gitFails === argv[1] ? fail(`error: ${argv[1]} recusado`) : ok('')
     }

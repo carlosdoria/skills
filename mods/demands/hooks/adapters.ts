@@ -47,6 +47,18 @@ export async function localIdentity ($: EngineInterface, root: string): Promise<
   return { who, machine, folder: root }
 }
 
+/**
+ * Se demands/config.json tem mudança fora do HEAD (alterado ou não rastreado).
+ * Fora de um repositório git não há com o que comparar: devolve false.
+ */
+export async function configChangedOutsidePlugin ($: EngineInterface, root: string): Promise<boolean> {
+  const file = 'demands/config.json'
+  const tracked = await $.process.run(['git', 'ls-files', '--error-unmatch', file], { cwd: root, timeoutMs: 10_000 })
+  if (tracked.exitCode !== 0) return !/not a git repository/i.test(tracked.stderr)
+  const diff = await $.process.run(['git', 'diff', '--quiet', 'HEAD', '--', file], { cwd: root, timeoutMs: 10_000 })
+  return diff.exitCode !== 0
+}
+
 /** Armazenamento das demandas na raiz do projeto atual. */
 export async function projectStore ($: EngineInterface): Promise<{ root: string, store: Storage }> {
   const root = await projectRoot($)

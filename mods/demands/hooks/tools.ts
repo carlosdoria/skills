@@ -3,7 +3,7 @@
 // acrescenta uma linha ao histórico.
 import type { EngineInterface, On } from 'claude-code'
 import { askUser, requestApproval } from './approval'
-import { localIdentity, projectStore } from './adapters'
+import { configChangedOutsidePlugin, localIdentity, projectStore } from './adapters'
 import {
   PLAN_SECTIONS, activeDemand, checkTransition, readPlan, transition, validatePlan, withPlan,
   type Demand, type HistoryEvent, type Identity, type Plan, type State, type Storage
@@ -11,6 +11,7 @@ import {
 
 export const DISABLED = 'Plugin de demandas desligado aqui: rode `/demands-init`.'
 export const PLAN_FIRST = 'Peça aprovação com mcp__demands__plan antes de salvar o plano.'
+export const CONFIG_CHANGED = 'o config das demandas mudou fora do plugin; só o usuário edita.'
 export const LABELS: Record<State, string> = { created: 'Criada', planned: 'Planejada', todo: 'To-do', doing: 'Fazendo', done: 'Concluída' }
 
 type Input = Record<string, unknown>
@@ -147,6 +148,7 @@ function started (d: Demand): Answer {
 async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
   const d = await ctx.store.read(requireText(input, 'id'))
   inState(d, ['planned', 'todo'], 'executar')
+  if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
   const identity = await ctx.identity()
   const approval = { store: ctx.store, demand: d, autoApprove: ctx.autoApprove }
 
@@ -184,6 +186,7 @@ async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Ans
 async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
   const d = await ctx.store.read(requireText(input, 'id'))
   inState(d, ['doing'], 'concluir')
+  if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
   const identity = await ctx.identity()
   if (activeDemand([d], identity) === null) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; conclua de lá.`)
   const pr = str(input.pr).trim()
