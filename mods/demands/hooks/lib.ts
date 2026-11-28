@@ -50,7 +50,7 @@ export type Finding = { type: 'secret' | 'term', rule: string, excerpt: string }
 export type LockInput = {
   isEnabled: boolean, tool: string, path?: string, command?: string,
   root: string, cwd?: string, demands: Demand[], identity: Identity,
-  pluginDir: string, settings: string, readOnly?: boolean
+  pluginDir: string, settings: string, readOnly?: boolean, workAreas?: string[]
 }
 
 export const createStorage: (options: { root: string, fs: FsPort }) => Storage = storageMod.createStorage
@@ -64,7 +64,8 @@ export const activeDemand: (demands: Demand[], identity: Identity) => Demand | n
 export const checkTransition: (d: Demand, to: State, ctx: { identity: Identity, demands?: Demand[], reason?: string, pr?: string }) => string | null = statesMod.checkTransition
 export const transition: (d: Demand, to: State, meta: { identity: Identity, now: string, approved: HistoryEvent['approved'], note?: string, pr?: string }) => Demand = statesMod.transition
 
-export const MESSAGES: Readonly<Record<'noDemand' | 'demandsViaPluginOnly' | 'configUserOnly' | 'plugin' | 'commitWithoutDemand', string>> = lockMod.MESSAGES
+export const MESSAGES: Readonly<Record<'noDemand' | 'demandsViaPluginOnly' | 'configUserOnly' | 'plugin' | 'commitWithoutDemand' | 'outsideProject', string>> = lockMod.MESSAGES
+export const isInsideWorkArea: (path: string, e: { root: string, workAreas?: string[] }) => boolean = lockMod.isInsideWorkArea
 export const resolvePath: (base: string, path: string) => string = lockMod.resolvePath
 export const decideLock: (e: LockInput) => { allow: true } | { deny: string } = lockMod.decideLock
 

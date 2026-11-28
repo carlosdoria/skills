@@ -134,3 +134,32 @@ test('ferramenta MCP de terceiros com command também passa pela trava', async (
   expect((await $.tool.call({ tool: 'mcp__shell__run', command: 'touch x' } as never)).deny).toContain('/demands-next')
   expect(await $.tool.call({ tool: 'mcp__docs__search', query: 'x' } as never)).not.toHaveProperty('deny')
 })
+
+test('depois de cd para fora, a raiz continua a da sessão e o config continua protegido', async ($, on) => {
+  // Item 2 da revisão: a raiz vem de $.session.root(), não do cwd do shell.
+  await setup(on, { demands: [active()], sessionRoot: '/p', cwd: '/tmp' })
+  expect((await edit($, '/p/demands/config.json')).deny).toContain('só é editado por você')
+  expect((await bash($, 'echo x > /p/demands/config.json')).deny).toContain('só é editado por você')
+  const r = await bash($, 'touch x')
+  expect(r.deny).toContain('fora da pasta do projeto')
+  expect(r.deny).toContain('/tmp')
+  expect(await bash($, 'git status')).not.toHaveProperty('deny')
+})
+
+test('depois de cd para fora, sem demanda ativa a trava continua ligada', async ($, on) => {
+  await setup(on, { demands: [], sessionRoot: '/p', cwd: '/tmp' })
+  expect((await edit($, '/p/src/a.ts')).deny).toContain('/demands-next')
+})
+
+test('cd para uma subpasta resolve caminhos relativos contra ela', async ($, on) => {
+  await setup(on, { demands: [active()], sessionRoot: '/p', cwd: '/p/src' })
+  expect((await bash($, 'rm ../demands/D-K3F9X2.md')).deny).toContain('ferramentas do plugin')
+  expect(await bash($, 'touch x')).not.toHaveProperty('deny')
+})
+
+test('cd para um repositório aninhado não muda a raiz', async ($, on) => {
+  await setup(on, { demands: [active()], sessionRoot: '/p', cwd: '/p/vendor/lib', repos: { '/p/vendor/lib': '/p/vendor/lib' } })
+  expect(await bash($, 'touch x')).not.toHaveProperty('deny')
+  expect((await bash($, 'echo x > ../../demands/config.json')).deny).toContain('só é editado por você')
+  expect((await edit($, '/p/demands/config.json')).deny).toContain('só é editado por você')
+})

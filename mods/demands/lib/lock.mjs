@@ -14,7 +14,8 @@ export const MESSAGES = Object.freeze({
   demandsViaPluginOnly: 'Arquivos em demands/ só mudam pelas ferramentas do plugin (mcp__demands__*).',
   configUserOnly: 'demands/config.json só é editado por você, não pelo agente.',
   plugin: 'A pasta do plugin de demandas e o ~/.claude/settings.json não podem ser alterados pelo agente em projetos com demandas.',
-  commitWithoutDemand: `Sem demanda em Fazendo nesta pasta, commit e push ficam bloqueados: crie ou inicie uma demanda: ${NEXT}.`
+  commitWithoutDemand: `Sem demanda em Fazendo nesta pasta, commit e push ficam bloqueados: crie ou inicie uma demanda: ${NEXT}.`,
+  outsideProject: 'O terminal está fora da pasta do projeto: volte para ela (cd) antes de rodar comandos que gravam.'
 })
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
@@ -41,6 +42,16 @@ export function resolvePath (base, path) {
 // que /p/demands. Em disco que diferencia, só nega um pouco a mais.
 const same = (a, b) => a.toLowerCase() === b.toLowerCase()
 const inside = (path, dir) => same(path, dir) || path.toLowerCase().startsWith(dir.toLowerCase().replace(/\/+$/, '') + '/')
+
+/**
+ * Se o caminho está dentro da área em que o agente pode trabalhar: a raiz do
+ * projeto e as pastas extras de `workAreas` (ex.: a worktree da demanda).
+ * @param {string} path absoluto
+ * @param {{ root: string, workAreas?: string[] }} e
+ */
+export function isInsideWorkArea (path, e) {
+  return [e.root, ...(e.workAreas ?? [])].some(area => inside(path, resolvePath('/', area)))
+}
 
 /** Qual mensagem vale para um caminho protegido, ou null. */
 function protectedPath (path, { root, pluginDir, settings }) {
@@ -96,8 +107,9 @@ function citedProtected (command, ctx) {
  * @param {{
  *   isEnabled: boolean, tool: string, path?: string, command?: string,
  *   root: string, cwd?: string, demands: Demand[], identity: Identity,
- *   pluginDir: string, settings: string, readOnly?: boolean
- * }} e `path` relativo é resolvido a partir de `cwd` (padrão: `root`)
+ *   pluginDir: string, settings: string, readOnly?: boolean, workAreas?: string[]
+ * }} e `path` relativo é resolvido a partir de `cwd` (padrão: `root`); comandos
+ *   que gravam com `cwd` fora da área de trabalho (isInsideWorkArea) são negados
  * @returns {{ allow: true } | { deny: string }}
  */
 export function decideLock (e) {
@@ -120,6 +132,9 @@ export function decideLock (e) {
     if (!readOnly && command !== '') {
       const message = citedProtected(command, ctx)
       if (message) return { deny: message }
+    }
+    if (!readOnly && !isInsideWorkArea(ctx.cwd, e)) {
+      return { deny: `${MESSAGES.outsideProject} Pasta atual: ${ctx.cwd}; projeto: ${e.root}.` }
     }
     if (hasActive || readOnly) return { allow: true }
     return { deny: isCommitOrPush(command) ? MESSAGES.commitWithoutDemand : MESSAGES.noDemand }

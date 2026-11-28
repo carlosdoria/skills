@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { decideLock, resolvePath, MESSAGES } from '../lib/lock.mjs'
+import { decideLock, isInsideWorkArea, resolvePath, MESSAGES } from '../lib/lock.mjs'
 import { demandIn, ME } from './helpers.mjs'
 
 const IDENTITY = { ...ME, folder: '/p' }
@@ -51,7 +51,10 @@ const cases = [
   ['git checkout de arquivo da demanda', { tool: 'Bash', command: 'git checkout demands/D-K3F9X2.md', demands: [ACTIVE] }, MESSAGES.demandsViaPluginOnly],
   ['Bash sem comando sem demanda', { tool: 'Bash' }, MESSAGES.noDemand],
   ['Monitor com command grava no config', { tool: 'Monitor', command: 'sed -i s/false/true/ demands/config.json' }, MESSAGES.configUserOnly],
-  ['Monitor só de leitura passa', { tool: 'Monitor', command: 'git status' }, true]
+  ['Monitor só de leitura passa', { tool: 'Monitor', command: 'git status' }, true],
+  ['terminal fora do projeto não grava, mesmo com demanda', { tool: 'Bash', command: 'touch x', cwd: '/tmp', demands: [ACTIVE] }, `${MESSAGES.outsideProject} Pasta atual: /tmp; projeto: /p.`],
+  ['terminal fora do projeto lê', { tool: 'Bash', command: 'ls', cwd: '/tmp' }, true],
+  ['terminal numa área extra grava com demanda', { tool: 'Bash', command: 'touch x', cwd: '/w', workAreas: ['/w'], demands: [ACTIVE] }, true]
 ]
 
 for (const [name, input, expected] of cases) {
@@ -68,4 +71,10 @@ test('resolvePath normaliza . e .. em caminho POSIX absoluto', () => {
 
 test('a mensagem sem demanda diz como seguir', () => {
   assert.match(MESSAGES.noDemand, /crie ou inicie uma demanda: `\/demands-next`/)
+})
+
+test('isInsideWorkArea considera a raiz e as áreas extras', () => {
+  assert.equal(isInsideWorkArea('/p/src', { root: '/p' }), true)
+  assert.equal(isInsideWorkArea('/pp', { root: '/p' }), false)
+  assert.equal(isInsideWorkArea('/w/a', { root: '/p', workAreas: ['/w'] }), true)
 })

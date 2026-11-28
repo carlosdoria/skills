@@ -25,10 +25,13 @@ async function run ($: EngineInterface, argv: string[], cwd: string): Promise<st
   }
 }
 
-/** Raiz do projeto: `git rev-parse --show-toplevel`; fora do git, a pasta da sessão. */
+/**
+ * Raiz do projeto: o toplevel do git da raiz da sessão ($.session.root), que
+ * não acompanha o cd do shell; fora do git, a própria raiz da sessão.
+ */
 export async function projectRoot ($: EngineInterface): Promise<string> {
-  const cwd = await $.session.cwd()
-  return (await run($, ['git', 'rev-parse', '--show-toplevel'], cwd)) ?? cwd
+  const base = await $.session.root()
+  return (await run($, ['git', 'rev-parse', '--show-toplevel'], base)) ?? base
 }
 
 /**

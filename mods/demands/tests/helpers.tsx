@@ -31,7 +31,12 @@ export const HOME = '/home/u'
 
 type Answer = string | typeof DISMISS
 type Options = {
+  /** Pasta atual do shell ($.session.cwd), que acompanha o cd. */
   cwd?: string
+  /** Raiz da sessão ($.session.root); padrão: cwd. */
+  sessionRoot?: string
+  /** Repositórios aninhados: pasta -> toplevel. */
+  repos?: Record<string, string>
   /** Saída de `git rev-parse --show-toplevel`; null = fora de um repositório git. */
   toplevel?: string | null
   withoutConfig?: boolean
@@ -75,8 +80,16 @@ export async function setup (on: On, options: Options = {}) {
 
 function world (on: On, options: Options) {
   const cwd = options.cwd ?? '/p'
+  const sessionRoot = options.sessionRoot ?? cwd
   const toplevel = options.toplevel === undefined ? '/p' : options.toplevel
-  const root = toplevel ?? cwd
+  const under = (dir: string, base: string) => dir === base || dir.startsWith(base.replace(/\/+$/, '') + '/')
+  /** Toplevel do git para uma pasta: repositório aninhado mais fundo, senão o principal. */
+  const toplevelOf = (dir: string): string | null => {
+    const nested = Object.keys(options.repos ?? {}).filter(k => under(dir, k)).sort((a, b) => b.length - a.length)[0]
+    if (nested) return options.repos![nested]!
+    return toplevel !== null && under(dir, toplevel) ? toplevel : null
+  }
+  const root = toplevelOf(sessionRoot) ?? sessionRoot
   const fs = memoryFs(options.files ?? {})
   const store = createStorage({ root, fs })
   const answers = [...(options.answers ?? [])]
@@ -93,6 +106,7 @@ function world (on: On, options: Options) {
   const failFs = () => { if (options.brokenFs) throw new Error('disco indisponível') }
 
   on('session.cwd', () => ({ value: cwd }))
+  on('session.root', () => ({ value: sessionRoot }))
   on('env.get', (_, e) => ({ value: e.name === 'HOME' ? HOME : undefined }))
   on('agent.list', () => ({ value: (options.agents ?? []).map(a => ({ ...a, description: 'agente', status: 'running' })) as never }))
 
@@ -112,8 +126,9 @@ function world (on: On, options: Options) {
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     const fail = (stderr: string) => ({ value: { exitCode: 128, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })
     const line = argv.join(' ')
-    if (line === 'git rev-parse --show-toplevel') return toplevel === null ? fail('fatal: not a git repository') : ok(toplevel + '\n')
-    if (line === 'git config user.name') return options.userName === null || toplevel === null ? fail('') : ok((options.userName ?? 'voce') + '\n')
+    const here = toplevelOf(e.init?.cwd ?? cwd)
+    if (line === 'git rev-parse --show-toplevel') return here === null ? fail('fatal: not a git repository') : ok(here + '\n')
+    if (line === 'git config user.name') return options.userName === null || here === null ? fail('') : ok((options.userName ?? 'voce') + '\n')
     if (line === 'hostname -s') return ok((options.hostname ?? 'mac-a') + '\n')
     if (argv[0] === 'open') return ok('')
     if (argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? '')) {
