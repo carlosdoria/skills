@@ -25,6 +25,8 @@ export const sha256Hex: (text: string) => string = hash.sha256Hex
 export const PLUGIN_ROOT: string = (import.meta as unknown as { dir: string }).dir.replace(/\/tests$/, '')
 /** Raiz do repositório do plugin (público). */
 export const SKILLS_ROOT: string = PLUGIN_ROOT.replace(/\/mods\/demands$/, '')
+/** git common dir fictício do repositório do plugin (padrão bare + worktrees). */
+export const SKILLS_COMMON = '/repos/skills/.bare'
 
 export const DISMISS = Symbol('dismiss')
 export const HOME = '/home/u'
@@ -53,6 +55,8 @@ type Options = {
   hostname?: string
   /** Faz fs.* falhar, para testar a negação por falha. */
   brokenFs?: boolean
+  /** git common dir por pasta (padrão: o repositório do plugin em SKILLS_COMMON). */
+  commonDirs?: Record<string, string>
   /** Links simbólicos: caminho do link -> destino. */
   links?: Record<string, string>
   /** demands/config.json com mudança fora do HEAD: alterado ou não rastreado. */
@@ -154,6 +158,13 @@ function world (on: On, options: Options) {
     if (line === 'git config user.name') return options.userName === null || here === null ? fail('') : ok((options.userName ?? 'voce') + '\n')
     if (line === 'hostname -s') return ok((options.hostname ?? 'mac-a') + '\n')
     if (argv[0] === 'open') return ok('')
+    if (line === 'git rev-parse --path-format=absolute --git-common-dir') {
+      const dir = e.init?.cwd ?? cwd
+      const commons = { [SKILLS_ROOT]: SKILLS_COMMON, ...(options.commonDirs ?? {}) }
+      const key = Object.keys(commons).filter(k => under(dir, k)).sort((a, b) => b.length - a.length)[0]
+      if (key) return ok(commons[key] + '\n')
+      return here === null ? fail('fatal: not a git repository') : ok(`${here}/.git\n`)
+    }
     if (line === 'git ls-files --error-unmatch demands/config.json') {
       if (here === null) return fail('fatal: not a git repository (or any of the parent directories): .git')
       return options.configChange === 'untracked' ? { value: { ...fail("error: pathspec 'demands/config.json' did not match").value, exitCode: 1 } } : ok('demands/config.json\n')

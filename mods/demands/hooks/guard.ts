@@ -26,6 +26,31 @@ async function forbiddenTerms ($: EngineInterface, home: string): Promise<string
   return (await $.fs.exists(path)) ? parseTerms(await $.fs.read(path)) : []
 }
 
+/** git common dir de uma pasta, absoluto; null fora de um repositório git. */
+async function commonDir ($: EngineInterface, dir: string): Promise<string | null> {
+  try {
+    const { exitCode, stdout } = await $.process.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir, timeoutMs: 10_000 })
+    const out = stdout.trim()
+    return exitCode === 0 && out !== '' ? resolvePath('/', out) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Se o arquivo fica no repositório do plugin: dentro da pasta do plugin e seus
+ * pais até a raiz do repositório, ou em qualquer worktree com o mesmo git
+ * common dir (sem diferenciar maiúsculas).
+ */
+async function isPluginRepo ($: EngineInterface, file: string, pluginDir: string): Promise<boolean> {
+  const repo = resolvePath(pluginDir, '../..')
+  if (file === repo || file.startsWith(repo + '/')) return true
+  let dir = file.slice(0, file.lastIndexOf('/')) || '/'
+  while (dir !== '/' && !(await $.fs.exists(dir))) dir = dir.slice(0, dir.lastIndexOf('/')) || '/'
+  const [mine, plugin] = [await commonDir($, dir), await commonDir($, pluginDir)]
+  return mine !== null && plugin !== null && mine.toLowerCase() === plugin.toLowerCase()
+}
+
 async function isPlanner ($: EngineInterface, agentId: string | undefined): Promise<boolean> {
   if (!agentId) return false
   const agents = await $.agent.list()
@@ -46,9 +71,9 @@ async function judge ($: EngineInterface, e: Input): Promise<string | null> {
   if (path && real === null) return `não deu para saber onde ${path} cai (link simbólico?); a trava negou.`
   const paths = path ? [...new Set([path, real as string])] : []
 
-  // Repositório do plugin (público): o texto novo passa pelo detector, em qualquer projeto.
-  const pluginRepo = resolvePath(pluginDir, '../..')
-  if (EDIT_TOOLS.has(String(e.tool)) && paths.some(p => p === pluginRepo || p.startsWith(pluginRepo + '/'))) {
+  // Repositório do plugin (público), em qualquer worktree: o texto novo passa
+  // pelo detector, em qualquer projeto.
+  if (EDIT_TOOLS.has(String(e.tool)) && path && await isPluginRepo($, real ?? path, pluginDir)) {
     const findings = detectSensitive(newText(e), await forbiddenTerms($, home))
     if (findings.length) {
       const list = findings.map(f => `${f.type === 'secret' ? 'segredo' : 'termo proibido'} ${f.rule} (${f.excerpt})`).join('; ')

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { demandIn, PLUGIN_ROOT, SKILLS_ROOT, setup } from './helpers'
+import { demandIn, PLUGIN_ROOT, SKILLS_COMMON, SKILLS_ROOT, setup } from './helpers'
 
 const MINE = { who: 'voce', machine: 'mac-a', folder: '/p' }
 const active = (overrides: Record<string, unknown> = {}) => demandIn('doing', { doing_by: { ...MINE }, ...overrides })
@@ -186,4 +186,19 @@ test('Write por um link simbólico para demands/ é negado', async ($, on) => {
   expect((await $.tool.call({ tool: 'Write', file_path: '/p/atalho/novo/D-NOVO00.md', content: 'x' } as never)).deny).toContain('ferramentas do plugin')
   expect((await edit($, '/p/cfg.json')).deny).toContain('só é editado por você')
   expect(await edit($, '/p/src/a.ts')).not.toHaveProperty('deny')
+})
+
+test('segredo numa worktree irmã do repositório do plugin é negado', async ($, on) => {
+  // Item 9 da revisão: o repositório do plugin é reconhecido pelo git common dir.
+  const sibling = SKILLS_ROOT.replace(/[^/]+$/, 'feat-irma')
+  const shout = SKILLS_ROOT.replace(/[^/]+$/, 'feat-caixa')
+  await setup(on, {
+    withoutConfig: true,
+    files: { [`${sibling}/.git`]: 'gitdir: x', [`${shout}/.git`]: 'gitdir: x' },
+    commonDirs: { [sibling]: SKILLS_COMMON, [shout]: SKILLS_COMMON.toUpperCase() }
+  })
+  const r = await $.tool.call({ tool: 'Write', file_path: `${sibling}/README.md`, content: `chave ${FAKE_AWS}` } as never)
+  expect(r.deny).toContain('AKIA…')
+  expect((await $.tool.call({ tool: 'Write', file_path: `${shout}/docs/novo/a.md`, content: FAKE_AWS } as never)).deny).toContain('AKIA…')
+  expect(await $.tool.call({ tool: 'Write', file_path: `${sibling}/README.md`, content: 'texto comum' } as never)).not.toHaveProperty('deny')
 })
