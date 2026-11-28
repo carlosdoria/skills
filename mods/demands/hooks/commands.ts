@@ -34,7 +34,7 @@ async function init ($: EngineInterface): Promise<Reply> {
   }
   if (answer !== 'Ligar') return { text: 'Cancelado: nada foi criado.' }
   await store.init()
-  return { text: `Plugin de demandas ligado em ${root}: demands/config.json criado. Commite esse arquivo.` }
+  return { text: `Plugin de demandas ligado em ${root}: demands/config.json criado. Commite esse arquivo. As ferramentas do agente ficam no prompt a partir da próxima sessão; até lá, ele as carrega pela busca de ferramentas.` }
 }
 
 async function create ($: EngineInterface, args: string): Promise<Reply> {

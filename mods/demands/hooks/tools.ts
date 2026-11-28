@@ -312,9 +312,16 @@ export async function serveTool ($: EngineInterface, e: Input & { tool: string }
   }
 }
 
-/** Declara as 8 ferramentas; chamado no session.start de register.tsx. */
+/** Declara as 8 ferramentas; chamado no session.start de register.tsx. Adiadas onde o plugin não está ligado. */
 export async function declareTools ($: EngineInterface) {
-  for (const tool of TOOLS) await $.tool.register({ ...tool, inputSchema: tool.inputSchema as Record<string, unknown>, isDeferred: false })
+  // Fora de um projeto com demands/config.json, as ferramentas ficam atrás do
+  // ToolSearch para não pesar no prompt; na dúvida (checagem falhou), também.
+  let isDeferred = true
+  try {
+    const { store } = await projectStore($)
+    isDeferred = !(await store.isEnabled())
+  } catch { /* fica adiada */ }
+  for (const tool of TOOLS) await $.tool.register({ ...tool, inputSchema: tool.inputSchema as Record<string, unknown>, isDeferred })
 }
 
 export function registerTools (on: On) {

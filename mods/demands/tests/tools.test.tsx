@@ -273,3 +273,18 @@ test('as 8 ferramentas são registradas fora do ToolSearch num projeto ligado', 
   expect(r.tools.map(t => t.name).sort()).toEqual(['ask', 'complete', 'create', 'execute', 'list', 'pause', 'plan', 'save_plan'])
   expect(r.tools.every(t => t.isDeferred === false)).toBe(true)
 })
+
+test('num projeto sem config as 8 ferramentas ficam adiadas', async ($, on) => {
+  const r = await setup(on, { withoutConfig: true })
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true } as never)
+  expect(r.tools.map(t => t.name).sort()).toEqual(['ask', 'complete', 'create', 'execute', 'list', 'pause', 'plan', 'save_plan'])
+  expect(r.tools.every(t => t.isDeferred === true)).toBe(true)
+  expect((await call($, 'list', {})).text).toContain('/demands-init')
+})
+
+test('se a checagem do config falhar, as ferramentas ficam adiadas', async ($, on) => {
+  const r = await setup(on, { withoutConfig: true, brokenFs: true })
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true } as never)
+  expect(r.tools).toHaveLength(8)
+  expect(r.tools.every(t => t.isDeferred === true)).toBe(true)
+})

@@ -60,6 +60,7 @@ test('iniciar confirmado cria o config padrão na raiz do git', async ($, on) =>
   expect(r.exists('demands/config.json')).toBe(true)
   expect(await r.store.readConfig()).toEqual({ version: 1, autoApprove: false, dashboard: { port: 4777 } })
   expect(res.text).toContain('/p')
+  expect(res.text).toContain('próxima sessão')
 })
 
 test('iniciar onde já está ligado não pergunta', async ($, on) => {
