@@ -31,18 +31,21 @@ drawer), que vêm embutidos no JS como `data:` URL. `app.js` chama
 servidor. A única URL nos arquivos é o namespace `http://www.w3.org/2000/svg`
 dos SVGs embutidos, que é um identificador e não gera requisição.
 
-### alpine/ (54.6 KB)
+### alpine/ (55.7 KB)
 
 - `cdn.min.js` (de `dist/cdn.min.js`).
-- Sem arquivo de licença: o pacote npm não traz o texto. A licença MIT vem do
-  campo `license` do `package.json` (repositório: github.com/alpinejs/alpine).
+- `LICENSE.md`: o pacote npm não traz o texto da licença (MIT, pelo campo
+  `license` do `package.json`). Copiado sem alteração de `LICENSE.md` do
+  repositório oficial (github.com/alpinejs/alpine), na tag `v3.17.5`, a mesma
+  versão do `cdn.min.js`, em 2026-11-28 (sha256
+  `08b7502da6e7aa1d0bbdc97d220fbf669b9366c61bd0f072238283c89bc4773a`).
 
 ### marked/ (53.1 KB)
 
 - `marked.umd.js` (de `lib/marked.umd.js`).
 - `LICENSE.md` (do arquivo `LICENSE` do pacote).
 
-Total de vendor/: 260.6 KB (sem contar este arquivo).
+Total de vendor/: 261.7 KB (sem contar este arquivo).
 
 ## Atualizar
 
