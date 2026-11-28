@@ -104,6 +104,28 @@ const shellCases = [
   ['terminal grava settings.local.json do usuário', withActive('cp x ~/.claude/settings.local.json'), MESSAGES.plugin],
   ['outro arquivo de .claude passa', { tool: 'Edit', path: '/p/.claude/agents/x.md', demands: [ACTIVE] }, true]
 ]
+// Decisão do usuário: comandos destrutivos sobre a pasta que contém demands/.
+for (const active of [true, false]) {
+  const demands = active ? [ACTIVE] : []
+  const extra = active ? ' (com demanda)' : ' (sem demanda)'
+  shellCases.push(
+    ['rm -rf .' + extra, { tool: 'Bash', command: 'rm -rf .', demands }, D],
+    ['rm -r ../<raiz>' + extra, { tool: 'Bash', command: 'rm -r ../p', cwd: '/p', demands }, D],
+    ['rm na worktree da demanda' + extra, { tool: 'Bash', command: 'rm -rf /w', workAreas: ['/w'], demands }, D],
+    ['mv . x' + extra, { tool: 'Bash', command: 'mv . x', demands }, D],
+    ['mv para cima da raiz' + extra, { tool: 'Bash', command: 'mv /tmp/x /p', demands }, D],
+    ['find . -name x -delete' + extra, { tool: 'Bash', command: 'find . -name x -delete', demands }, D],
+    ['find . -exec rm {} +' + extra, { tool: 'Bash', command: 'find . -exec rm {} +', demands }, D],
+    ['rsync -a --delete a/ ./' + extra, { tool: 'Bash', command: 'rsync -a --delete a/ ./', demands }, D]
+  )
+}
+shellCases.push(
+  ['rm -rf dist passa', withActive('rm -rf dist'), true],
+  ['find src -delete passa', withActive('find src -name x -delete'), true],
+  ['prettier --write . passa', withActive('prettier --write .'), true],
+  ['rsync sem --delete para a raiz passa', withActive('rsync -a a/ ./'), true]
+)
+
 for (const [name, input, expected] of shellCases) {
   test(`terminal: ${name}`, () => assert.deepEqual(decideLock({ ...DEFAULTS, ...input }), expected === true ? { allow: true } : { deny: expected }))
 }

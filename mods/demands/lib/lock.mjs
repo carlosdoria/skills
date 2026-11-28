@@ -410,11 +410,51 @@ function gitHitsDemands (g, ctx) {
   }
 }
 
+/** Se o caminho é uma pasta que contém demands/ (a raiz, a worktree ou acima delas). */
+function containsDemands (raw, base, ctx) {
+  const { text, opaque } = wordPattern(raw, ctx.home)
+  if (opaque) return false // curingas e expansões já passam por wordProtected
+  const path = resolvePath(base, text)
+  return demandRoots(ctx).some(root => inside(resolvePath(root, 'demands'), path))
+}
+
+/**
+ * Comando destrutivo cujo alvo contém demands/: rm, mv (origem ou destino),
+ * find com -delete ou -exec rm, rsync com --delete (destino).
+ */
+function destroysDemands (words, ctx) {
+  let k = 0
+  while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(literal(words[k], ctx.home))) k++
+  const name = baseOf(literal(words[k] ?? '', ctx.home))
+  const args = words.slice(k + 1)
+  const lits = args.map(a => literal(a, ctx.home))
+  const hit = raw => containsDemands(raw, ctx.cwd, ctx)
+  if (name === 'rm' || name === 'mv') return operands(args, ['-t', '--target-directory', '-S', '--suffix'], ctx.home).some(hit)
+  if (name === 'find') {
+    const deletes = lits.includes('-delete') || lits.some((w, i) => ['-exec', '-execdir', '-ok', '-okdir'].includes(w) && /(^|\/)rm$/.test(lits[i + 1] ?? ''))
+    if (!deletes) return false
+    const roots = []
+    for (const raw of args) {
+      const w = literal(raw, ctx.home)
+      if (w.startsWith('-') || w === '(' || w === '!') break
+      roots.push(raw)
+    }
+    return (roots.length ? roots : ['.']).some(hit)
+  }
+  if (name === 'rsync') {
+    if (!lits.some(w => w.startsWith('--delete') || w === '--remove-source-files')) return false
+    const targets = operands(args, ['-e', '--rsh', '--exclude', '--include', '--filter', '-f'], ctx.home)
+    return targets.length > 0 && hit(targets[targets.length - 1])
+  }
+  return false
+}
+
 /** Mensagem para um comando que cita ou atinge algo protegido, ou null. */
 function citedProtected (command, ctx, depth = 0) {
   if (depth > MAX_DEPTH) return MESSAGES.demandsViaPluginOnly
   const { segments, inner } = parseShell(command)
   for (const words of segments) {
+    if (destroysDemands(words, ctx)) return MESSAGES.demandsViaPluginOnly
     const g = gitInfo(words, ctx.cwd, ctx.home)
     if (g && gitHitsDemands(g, ctx)) return MESSAGES.demandsViaPluginOnly
     if (isPlainGitRecord(g, ctx.home)) continue
