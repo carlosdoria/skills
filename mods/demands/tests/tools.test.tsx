@@ -56,7 +56,7 @@ test('fluxo completo no modo padrão grava histórico e hash', async ($, on) => 
   expect(git).toEqual([
     [['git', 'add', `demands/${d.id}.md`], '/p'],
     [['git', 'commit', '-m', `docs: demanda ${d.id} concluída`], '/p'],
-    [['git', 'push'], '/p']
+    [['git', 'push', '-u', 'origin', 'HEAD'], '/p']
   ])
   // Enquanto pergunta, `awaiting` tem a pergunta; depois volta a null.
   expect(r.awaitingAtAsk[0]?.[d.id]).toBe(r.questions[0]?.question)
@@ -176,7 +176,7 @@ test('push que falha deixa Concluída e pede o envio à mão', async ($, on) => 
   const r = await setup(on, { demands: [demandIn('doing', { doing_by: { ...MINE } })], answers: ['Concluir'], gitFails: 'push' })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
   expect(res.isError).toBe(true)
-  expect(res.text).toContain('git push')
+  expect(res.text).toContain('git push -u origin HEAD')
   expect(res.text).toContain('demands/D-K3F9X2.md à mão')
   expect((await r.demand('D-K3F9X2')).state).toBe('done')
 })
@@ -185,7 +185,7 @@ test('commit que falha não tenta o push', async ($, on) => {
   const r = await setup(on, { demands: [demandIn('doing', { doing_by: { ...MINE } })], answers: ['Concluir'], gitFails: 'commit' })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
   expect(res.text).toContain('git commit')
-  expect(r.runs.some(argv => argv.join(' ') === 'git push')).toBe(false)
+  expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(false)
 })
 
 test('modo automático conclui e envia sem perguntar', async ($, on) => {
@@ -306,3 +306,15 @@ test('complete recusa se o config não está no HEAD', async ($, on) => {
   expect(res.text).toContain('o config das demandas mudou fora do plugin')
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
 })
+
+for (const autoApprove of [false, true]) {
+  test(`pausar demanda em Fazendo por outra máquina é recusado (autoApprove ${autoApprove})`, async ($, on) => {
+    // Item 6 da revisão: o pause confere o dono como o complete.
+    const r = await setup(on, { autoApprove, demands: [demandIn('doing', { doing_by: { ...MINE, machine: 'mac-b' } })], answers: ['Pausar'] })
+    const res = await call($, 'pause', { id: 'D-K3F9X2' })
+    expect(res.isError).toBe(true)
+    expect(res.text).toContain('outra máquina ou pasta')
+    expect(r.questions).toHaveLength(0)
+    expect((await r.demand('D-K3F9X2')).state).toBe('doing')
+  })
+}

@@ -199,7 +199,7 @@ async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<An
   // Sem demanda ativa a trava fecha o commit do agente; quem envia a demanda
   // concluída para o PR é o próprio plugin, por $.process.run (fora da trava).
   const file = `demands/${d.id}.md`
-  for (const argv of [['git', 'add', file], ['git', 'commit', '-m', `docs: demanda ${d.id} concluída`], ['git', 'push']]) {
+  for (const argv of [['git', 'add', file], ['git', 'commit', '-m', `docs: demanda ${d.id} concluída`], ['git', 'push', '-u', 'origin', 'HEAD']]) {
     const failure = await runGit($, ctx, argv)
     if (failure !== null) {
       return {
@@ -228,6 +228,7 @@ async function runGit ($: EngineInterface, ctx: Ctx, argv: string[]): Promise<st
 async function pause ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
   const d = await ctx.store.read(requireText(input, 'id'))
   inState(d, ['doing'], 'pausar')
+  if (activeDemand([d], await ctx.identity()) === null) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; pause de lá.`)
   const reason = str(input.reason).trim()
   const answer = await requestApproval($, { store: ctx.store, demand: d, autoApprove: ctx.autoApprove },
     `Pausar a ${d.id} e voltar para To-do?`, ['Pausar', 'Continuar'])
