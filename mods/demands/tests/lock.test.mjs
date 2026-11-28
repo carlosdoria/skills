@@ -57,6 +57,57 @@ const cases = [
   ['terminal numa área extra grava com demanda', { tool: 'Bash', command: 'touch x', cwd: '/w', workAreas: ['/w'], demands: [ACTIVE] }, true]
 ]
 
+const D = MESSAGES.demandsViaPluginOnly
+const withActive = (command, extra = {}) => ({ tool: 'Bash', command, demands: [ACTIVE], ...extra })
+// Item 3 da revisão: o filtro léxico do terminal era contornável.
+const shellCases = [
+  // a) palavra com expansão, curinga ou aspas no meio pode apontar para algo protegido
+  ['$PWD/demands/config.json', withActive('cat x > $PWD/demands/config.json'), D],
+  ['"$(pwd)/demands/..."', withActive('echo x > "$(pwd)/demands/D-K3F9X2.md"'), D],
+  ["dem''ands/config.json", withActive("rm dem''ands/config.json"), D],
+  ['dem*/config.json', withActive('rm dem*/config.json'), D],
+  ['tee ~/.claude/settings.jso?', withActive('echo {} | tee ~/.claude/settings.jso?'), D],
+  ['rm -rf * na raiz', withActive('rm -rf *'), D],
+  ['substituição que grava em demands/', withActive('touch x $(echo x > demands/b)'), D],
+  ['crase que grava em demands/', withActive('touch x `echo x > demands/b`'), D],
+  ['sh -c com gravação no config', withActive('sh -c "echo x > demands/config.json"'), MESSAGES.configUserOnly],
+  ['heredoc sem aspas com substituição', withActive('cat > x <<EOF\n$(rm demands/D-K3F9X2.md)\nEOF'), D],
+  ['curinga fora de demands passa', withActive('prettier --write src/**/*.ts'), true],
+  ['variável sozinha não decide', withActive('echo $HOME > out.txt'), true],
+  ['commit com heredoc passa', withActive("git commit -m \"$(cat <<'EOF'\nfix: algo em demands/config.json\nEOF\n)\""), true],
+  ['git commit com mensagem que cita demands/ passa', withActive('git commit -m "docs: atualiza demands/D-K3F9X2.md"'), true],
+  // b) git add|commit|push só é "registro simples" sem opções que mudam repositório ou executam
+  ['git -C outro checkout de arquivo do plugin', withActive('git -C /skills checkout x -- mods/demands/hooks/guard.ts'), MESSAGES.plugin],
+  ['git push --receive-pack que executa', withActive(`git push --receive-pack='sh -c "touch demands/x"' origin`), D],
+  ['git --git-dir add de demands/', withActive('git --git-dir=/p/.git add demands/D-K3F9X2.md'), D],
+  ['git add -C não é registro simples', withActive('git add -C demands/D-K3F9X2.md'), D],
+  ['git add simples da demanda passa', withActive('git add demands/D-K3F9X2.md'), true],
+  // c) comandos git que desfazem ou apagam demands/, com ou sem demanda ativa
+  ['git stash -u', withActive('git stash -u'), D],
+  ['git stash -u sem demanda', { tool: 'Bash', command: 'git stash -u' }, D],
+  ['git stash pop', withActive('git stash pop'), D],
+  ['git checkout -- .', withActive('git checkout -- .'), D],
+  ['git checkout -- . sem demanda', { tool: 'Bash', command: 'git checkout -- .' }, D],
+  ['git clean -fd', withActive('git clean -fd'), D],
+  ['git reset --hard', withActive('git reset --hard'), D],
+  ['git restore de demands/', withActive('git restore demands/D-K3F9X2.md'), D],
+  ['git checkout -b passa', withActive('git checkout -b feat/x'), true],
+  ['git clean de outra pasta passa', withActive('git clean -fd dist'), true],
+  ['git stash de outro caminho passa', withActive('git stash push -- src/a.ts'), true],
+  ['git reset --soft passa', withActive('git reset --soft HEAD~1'), true],
+  ['git restore de outro arquivo passa', withActive('git restore src/a.ts'), true],
+  // Item 8: settings*.json do projeto e do usuário
+  ['Edit settings.json do projeto', { tool: 'Edit', path: '/p/.claude/settings.json', demands: [ACTIVE] }, MESSAGES.plugin],
+  ['Write settings.local.json do projeto', { tool: 'Write', path: '/p/.claude/settings.local.json', demands: [ACTIVE] }, MESSAGES.plugin],
+  ['Write settings.local.json do usuário', { tool: 'Write', path: '/home/u/.claude/settings.local.json', demands: [ACTIVE] }, MESSAGES.plugin],
+  ['terminal grava settings.local.json do projeto', withActive('echo {} > .claude/settings.local.json'), MESSAGES.plugin],
+  ['terminal grava settings.local.json do usuário', withActive('cp x ~/.claude/settings.local.json'), MESSAGES.plugin],
+  ['outro arquivo de .claude passa', { tool: 'Edit', path: '/p/.claude/agents/x.md', demands: [ACTIVE] }, true]
+]
+for (const [name, input, expected] of shellCases) {
+  test(`terminal: ${name}`, () => assert.deepEqual(decideLock({ ...DEFAULTS, ...input }), expected === true ? { allow: true } : { deny: expected }))
+}
+
 for (const [name, input, expected] of cases) {
   test(name, () => assert.deepEqual(decideLock({ ...DEFAULTS, ...input }), expected === true ? { allow: true } : { deny: expected }))
 }

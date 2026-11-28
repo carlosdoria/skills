@@ -163,3 +163,12 @@ test('cd para um repositório aninhado não muda a raiz', async ($, on) => {
   expect((await bash($, 'echo x > ../../demands/config.json')).deny).toContain('só é editado por você')
   expect((await edit($, '/p/demands/config.json')).deny).toContain('só é editado por você')
 })
+
+test('terminal: expansões, git que desfaz e settings*.json ficam fechados', async ($, on) => {
+  // Itens 3 e 8 da revisão, passando pela guarda do mod.
+  await setup(on, { demands: [active()] })
+  expect((await bash($, 'cat x > $PWD/demands/config.json')).deny).toContain('ferramentas do plugin')
+  expect((await bash($, 'git stash -u')).deny).toContain('ferramentas do plugin')
+  expect((await $.tool.call({ tool: 'Write', file_path: '/p/.claude/settings.local.json', content: '{}' } as never)).deny).toContain('settings')
+  expect(await bash($, 'git add demands/D-K3F9X2.md && git commit -m x')).not.toHaveProperty('deny')
+})
