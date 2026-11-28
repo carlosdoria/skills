@@ -10,6 +10,8 @@ const PLANNER_TYPE = 'demands:planner'
 
 type Input = Record<string, unknown> & { tool: string, agentId?: string }
 
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
 
 /** Texto novo que a edição grava, para o detector de sensíveis. */
@@ -41,7 +43,7 @@ async function judge ($: EngineInterface, e: Input): Promise<string | null> {
 
   // Repositório do plugin (público): o texto novo passa pelo detector, em qualquer projeto.
   const pluginRepo = resolvePath(pluginDir, '../..')
-  if (path && e.tool !== 'Bash' && (path === pluginRepo || path.startsWith(pluginRepo + '/'))) {
+  if (path && EDIT_TOOLS.has(String(e.tool)) && (path === pluginRepo || path.startsWith(pluginRepo + '/'))) {
     const findings = detectSensitive(newText(e), await forbiddenTerms($, home))
     if (findings.length) {
       const list = findings.map(f => `${f.type === 'secret' ? 'segredo' : 'termo proibido'} ${f.rule} (${f.excerpt})`).join('; ')
@@ -71,9 +73,18 @@ async function judge ($: EngineInterface, e: Input): Promise<string | null> {
   return decision.deny + broken
 }
 
+/** Edição de arquivo, ou qualquer ferramenta que rode shell: com `command` em texto (Bash, Monitor, MCP). */
+export function isGuarded (e: Input): boolean {
+  return EDIT_TOOLS.has(String(e.tool)) || typeof e.command === 'string' || String(e.tool) === 'Bash'
+}
+
 export function registerGuard (on: On) {
-  on('tool.call', { tool: /^(Edit|Write|MultiEdit|NotebookEdit|Bash)$/ }, async ($, e, next) => {
-    const deny = await judge($, e as unknown as Input)
+  // Sem matcher: o Monitor e ferramentas MCP também rodam shell. O que não é
+  // edição nem tem `command` segue direto, sem nenhuma chamada a $.
+  on('tool.call', async ($, e, next) => {
+    const input = e as unknown as Input
+    if (!isGuarded(input)) return next(e)
+    const deny = await judge($, input)
     return deny === null ? next(e) : { deny: PREFIX + deny }
   }).catch(($, e, next) => (next.called ? next(e) : { deny: FAILED }))
 }

@@ -113,7 +113,8 @@ export function decideLock (e) {
     return hasActive ? { allow: true } : { deny: MESSAGES.noDemand }
   }
 
-  if (e.tool === 'Bash') {
+  // Terminal: o Bash e qualquer ferramenta que rode shell por `command` (Monitor, MCP).
+  if (e.tool === 'Bash' || typeof e.command === 'string') {
     const command = typeof e.command === 'string' ? e.command : ''
     const readOnly = command !== '' && isReadOnly(command)
     if (!readOnly && command !== '') {

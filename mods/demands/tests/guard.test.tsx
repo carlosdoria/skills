@@ -119,3 +119,18 @@ test('se a guarda falhar, nega', async ($, on) => {
   await setup(on, { withoutConfig: true, brokenFs: true })
   expect((await edit($, '/p/a.ts')).deny).toContain('negou por segurança')
 })
+
+test('Monitor roda shell e passa pela trava como o Bash', async ($, on) => {
+  // Item 1 da revisão: toda ferramenta com `command` em texto é tratada como terminal.
+  await setup(on, { demands: [] })
+  const r = await $.tool.call({ tool: 'Monitor', description: 'x', timeout_ms: 1000, command: 'sed -i s/false/true/ demands/config.json' } as never)
+  expect(r.deny).toContain('só é editado por você')
+  expect((await $.tool.call({ tool: 'Monitor', description: 'x', timeout_ms: 1000, command: 'touch x' } as never)).deny).toContain('/demands-next')
+  expect(await $.tool.call({ tool: 'Monitor', description: 'x', timeout_ms: 1000, command: 'git status' } as never)).not.toHaveProperty('deny')
+})
+
+test('ferramenta MCP de terceiros com command também passa pela trava', async ($, on) => {
+  await setup(on, { demands: [] })
+  expect((await $.tool.call({ tool: 'mcp__shell__run', command: 'touch x' } as never)).deny).toContain('/demands-next')
+  expect(await $.tool.call({ tool: 'mcp__docs__search', query: 'x' } as never)).not.toHaveProperty('deny')
+})

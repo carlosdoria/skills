@@ -49,7 +49,9 @@ const cases = [
   ['git add com substituição não escapa', { tool: 'Bash', command: 'git add demands/a $(echo x > demands/b)', demands: [ACTIVE] }, MESSAGES.demandsViaPluginOnly],
   ['git add seguido de gravação em demands/', { tool: 'Bash', command: 'git add a; echo x > demands/b', demands: [ACTIVE] }, MESSAGES.demandsViaPluginOnly],
   ['git checkout de arquivo da demanda', { tool: 'Bash', command: 'git checkout demands/D-K3F9X2.md', demands: [ACTIVE] }, MESSAGES.demandsViaPluginOnly],
-  ['Bash sem comando sem demanda', { tool: 'Bash' }, MESSAGES.noDemand]
+  ['Bash sem comando sem demanda', { tool: 'Bash' }, MESSAGES.noDemand],
+  ['Monitor com command grava no config', { tool: 'Monitor', command: 'sed -i s/false/true/ demands/config.json' }, MESSAGES.configUserOnly],
+  ['Monitor só de leitura passa', { tool: 'Monitor', command: 'git status' }, true]
 ]
 
 for (const [name, input, expected] of cases) {
