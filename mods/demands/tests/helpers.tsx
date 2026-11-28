@@ -17,6 +17,9 @@ const memoryFs: (initial?: Record<string, string>) => MemoryFs = shared.memoryFs
 export const fullPlan: () => Plan = shared.fullPlan
 export const demandIn: (state: Demand['state'], overrides?: Partial<Demand>) => Demand = shared.demandIn
 export const NOW: string = shared.NOW
+// @ts-expect-error lib/hash.mjs não tem .d.ts
+import * as hash from '../lib/hash.mjs'
+export const sha256Hex: (text: string) => string = hash.sha256Hex
 
 /** Pasta do plugin, como $.plugin.root a vê (o $ do teste é o do engine). */
 export const PLUGIN_ROOT: string = (import.meta as unknown as { dir: string }).dir.replace(/\/tests$/, '')
@@ -45,6 +48,8 @@ type Options = {
   hostname?: string
   /** Faz fs.* falhar, para testar a negação por falha. */
   brokenFs?: boolean
+  /** Qual comando git do complete falha (add, commit ou push). */
+  gitFails?: 'add' | 'commit' | 'push'
   /** Simula o processo do dashboard: 'alive' fica rodando, 'exits' termina logo. */
   spawn?: 'alive' | 'exits'
 }
@@ -76,8 +81,12 @@ function world (on: On, options: Options) {
   const store = createStorage({ root, fs })
   const answers = [...(options.answers ?? [])]
   const questions: Array<{ question: string, options: string[] }> = []
+  /** `awaiting` de cada demanda no momento em que a pergunta abriu. */
+  const awaitingAtAsk: Array<Record<string, string | null>> = []
   const notifications: Array<{ text: string, title?: string, key?: string }> = []
   const runs: string[][] = []
+  /** Pasta (cwd) de cada processo rodado, na mesma ordem de `runs`. */
+  const runCwds: Array<string | undefined> = []
   const spawns: string[][] = []
   const commands: string[] = []
   const tools: Array<{ name: string, isDeferred?: unknown, inputSchema?: unknown }> = []
@@ -99,6 +108,7 @@ function world (on: On, options: Options) {
   on('process.run', (_, e) => {
     const argv = [...e.argv]
     runs.push(argv)
+    runCwds.push(e.init?.cwd)
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     const fail = (stderr: string) => ({ value: { exitCode: 128, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })
     const line = argv.join(' ')
@@ -106,19 +116,24 @@ function world (on: On, options: Options) {
     if (line === 'git config user.name') return options.userName === null || toplevel === null ? fail('') : ok((options.userName ?? 'voce') + '\n')
     if (line === 'hostname -s') return ok((options.hostname ?? 'mac-a') + '\n')
     if (argv[0] === 'open') return ok('')
+    if (argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? '')) {
+      return options.gitFails === argv[1] ? fail(`error: ${argv[1]} recusado`) : ok('')
+    }
     return fail(`comando não simulado: ${line}`)
   })
 
   on('process.spawn', (async function * (_: unknown, e: { argv: readonly string[] }) {
     spawns.push([...e.argv])
-    if (options.spawn === 'exits') return { code: 1, signal: null }
+    if (options.spawn === 'exits') return { value: { code: 1, signal: null } }
     yield { stream: 'stdout' as const, text: 'ouvindo\n' }
     await new Promise(() => {}) // o servidor fica rodando
-    return { code: 0, signal: null }
+    return { value: { code: 0, signal: null } }
   }) as never)
 
-  on('tool.call', (_, e) => {
+  on('tool.call', async (_, e) => {
     if (e.tool === 'AskUserQuestion') {
+      const { demands } = await store.list()
+      awaitingAtAsk.push(Object.fromEntries(demands.map(d => [d.id, d.awaiting])))
       const q = (e as unknown as { questions: Array<{ question: string, options: Array<{ label: string }> }> }).questions[0]!
       questions.push({ question: q.question, options: q.options.map(o => o.label) })
       const answer = answers.shift()
@@ -143,8 +158,10 @@ function world (on: On, options: Options) {
     fs,
     store,
     questions,
+    awaitingAtAsk,
     notifications,
     runs,
+    runCwds,
     spawns,
     commands,
     tools,
