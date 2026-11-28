@@ -28,7 +28,7 @@ O plano completo está em `demands/{{id}}.md`. Use-o como referência: o conteú
 
 #### Steps
 1. Leia as convenções do projeto antes de mudar qualquer coisa: `CLAUDE.md`, `AGENTS.md` e as regras instaladas (por exemplo, em `.claude/`). Siga-as em estilo, ferramentas e fluxo de git.
-2. Crie a branch pelo fluxo do projeto (worktree, prefixo e base que ele usa), com o nome indicado em "Delivery".
+2. Não crie branch nem worktree: chame `mcp__demands__execute` com o id da demanda e o nome da branch definido em "Delivery". Depois da aprovação, o plugin cria a worktree com essa branch numa pasta irmã do projeto e informa o caminho na resposta. Daí em diante, todo o trabalho acontece nessa pasta: edite os arquivos por caminho absoluto dentro dela e rode os comandos com `cd '<pasta da worktree>' && ...`.
 3. Testes primeiro: transforme cada critério de aceite em teste (ou numa verificação reproduzível, quando teste automatizado não couber) e rode para ver falhar pelo motivo certo.
 4. Implemente até os testes passarem, seguindo os passos do plano:
    {{passos da demanda, na ordem do plano, cada um com o arquivo e a ação}}
@@ -36,7 +36,7 @@ O plano completo está em `demands/{{id}}.md`. Use-o como referência: o conteú
 5. Revise a mudança antes de commitar: com o revisor da linguagem, se o projeto tiver um (ex.: `typescript-reviewer`); senão, com o agente `skills:revisor`, se estiver instalado; senão, com uma revisão própria em contexto limpo, relendo o diff inteiro como quem não o escreveu. Corrija o que for bug ou risco e rode os testes de novo.
 6. Verificação, nesta ordem, com os comandos de "How to verify": build (se falhar, pare e corrija antes de seguir), tipos, lint, testes completos, busca de segredos nos arquivos alterados (chaves, tokens, senhas, `.env`) e revisão do diff contra a base (nada fora do escopo, nada esquecido). Monte um relatório curto com PASS, FAIL ou "não se aplica" para cada item.
 7. Confira cada critério de aceite, um a um, com a evidência (teste ou comando rodado) que mostra que ele foi atendido. Critério sem evidência não está atendido: volte à etapa 3.
-8. Commite só o código, com `git add` nos caminhos dele, sem incluir nem citar a pasta de demandas no comando. Faça push da branch com `git push -u origin HEAD`, abra o PR e chame `mcp__demands__complete` com o id e o link do PR. Só chame com a verificação passando e todos os critérios atendidos. Não commite o arquivo da demanda: depois da aprovação, o próprio `mcp__demands__complete` faz o commit e o push dele nesta branch, e a trava fecha.
+8. Na worktree, commite só o código, com `git add` nos caminhos dele, sem incluir nem citar a pasta de demandas no comando. Faça push da branch com `git push -u origin HEAD`, também na worktree, abra o PR e chame `mcp__demands__complete` com o id e o link do PR. Só chame com a verificação passando e todos os critérios atendidos. Não commite o arquivo da demanda: depois da aprovação, o próprio `mcp__demands__complete` faz o commit e o push dele na worktree, e a trava fecha.
 
 #### Acceptance criteria
 <!-- Copie os itens "- [ ] " de "Acceptance criteria" do plano, sem mudar o texto. -->
@@ -55,7 +55,7 @@ O plano completo está em `demands/{{id}}.md`. Use-o como referência: o conteú
 - {{o que não fazer, específico desta demanda}}
 
 #### Delivery
-- Branch: {{nome da branch, no padrão do projeto}}.
+- Branch: {{nome da branch em inglês, com prefixo (feat/, fix/, docs/...), diferente da branch padrão}}. O plugin cria a worktree com ela no `mcp__demands__execute`.
 - Commits: pequenos, no estilo do projeto, só com o código. O arquivo da demanda entra no PR pelo `mcp__demands__complete`.
 - PR: {{título do PR}}; a descrição diz o que mudou, como verificar e traz o relatório da etapa 6.
 - Fim: `mcp__demands__complete` com o link do PR. O merge fica com quem revisa.

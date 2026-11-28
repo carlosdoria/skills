@@ -74,6 +74,27 @@ test('a entrega não commita a demanda: o mcp__demands__complete faz isso', () =
   assert.match(step8, /não commite o arquivo da demanda/i)
 })
 
+test('a etapa 2 chama o execute com a branch e não manda criar worktree nem branch', () => {
+  const template = read(TEMPLATE)
+  const step2 = /^2\. (.*)$/m.exec(template)?.[1] ?? ''
+  assert.ok(step2.includes('`mcp__demands__execute`'), 'a etapa 2 chama mcp__demands__execute')
+  assert.match(step2, /branch[^.]*Delivery/, 'a etapa 2 passa a branch definida em Delivery')
+  assert.match(step2, /não crie branch nem worktree/i)
+  assert.doesNotMatch(step2.replace(/não crie branch nem worktree/i, ''), /\bcri(e|ar)\b/i, 'a etapa 2 manda criar algo')
+  assert.match(step2, /caminho absoluto/)
+  assert.match(step2, /`cd '/)
+  const step8 = /^8\. (.*)$/m.exec(template)?.[1] ?? ''
+  assert.match(step8, /worktree/, 'a etapa 8 acontece na worktree')
+  const branch = /^- Branch: (.*)$/m.exec(template)?.[1] ?? ''
+  for (const must of ['inglês', 'feat/', 'fix/', 'padrão']) assert.ok(branch.includes(must), `Delivery/Branch sem: ${must}`)
+})
+
+test('o planejador explica que o plugin cria a worktree no execute', () => {
+  const step5 = /^### 5\. .*$([\s\S]*?)^### 6\. /m.exec(read(AGENT))?.[1] ?? ''
+  assert.match(step5, /mcp__demands__execute/)
+  assert.match(step5, /worktree/)
+})
+
 test('o planejador não tem ferramentas de edição', () => {
   const fm = frontmatter(AGENT)
   assert.equal(fm.name, 'planner')
