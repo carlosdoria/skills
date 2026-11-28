@@ -4,6 +4,8 @@ import fs from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 
 import { createStorage } from '../lib/storage.mjs'
 import { fsNode } from '../lib/fs-node.mjs'
@@ -11,6 +13,7 @@ import { demandIn } from './helpers.mjs'
 import { startServer } from '../dashboard/server.mjs'
 
 const ID = 'D-K3F9X2'
+const NOW_ISO = '2026-11-28T13:00:00.000Z'
 let tmp
 
 beforeEach(async () => {
@@ -223,6 +226,25 @@ test('manda ": ping" a cada 15 s', async () => {
   }
 })
 
+test('serve index.html em / e arquivos de public/', async () => {
+  const s = await startServer({ project: tmp, port: 0 })
+  try {
+    const res = await fetch(`${s.url}/`)
+    assert.equal(res.status, 200)
+    assert.match(res.headers.get('content-type'), /^text\/html/)
+    assert.match(await res.text(), /<html/i)
+    const csp = res.headers.get('content-security-policy')
+    assert.match(csp, /default-src 'self'/)
+    assert.match(csp, /connect-src 'self'/)
+    assert.doesNotMatch(csp, /https?:/)
+    const js = await fetch(`${s.url}/app.js`)
+    assert.equal(js.status, 200)
+    assert.match(js.headers.get('content-type'), /javascript/)
+  } finally {
+    await s.close()
+  }
+})
+
 test('não serve arquivo fora de public/', async () => {
   const s = await startServer({ project: tmp, port: 0 })
   try {
@@ -267,4 +289,150 @@ test('close() encerra conexões SSE abertas', async () => {
   await s.close()
   sub.close()
   await assert.rejects(fetch(`${s.url}/api/state`))
+})
+
+// --- Tela (public/) -------------------------------------------------------
+
+const PUBLIC = fileURLToPath(new URL('../dashboard/public/', import.meta.url))
+
+async function filesUnder (dir) {
+  const out = []
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...await filesUnder(p))
+    else out.push(p)
+  }
+  return out
+}
+
+test('a tela não aponta para nada fora de 127.0.0.1', async () => {
+  const own = (await filesUnder(PUBLIC)).filter(f => !f.includes(`${path.sep}vendor${path.sep}`) && /\.(html|js|css)$/.test(f))
+  assert.ok(own.length >= 3)
+  for (const f of own) {
+    const urls = (await fs.readFile(f, 'utf8')).match(/https?:\/\/[^\s'"`)<>]*/g) ?? []
+    assert.deepEqual(urls.filter(u => !/^https?:\/\/127\.0\.0\.1[:/]/.test(u) && !/^https?:\/\/$/.test(u)), [], f)
+  }
+})
+
+test('index.html só carrega arquivos locais e usa os nomes em inglês da API', async () => {
+  const html = await fs.readFile(path.join(PUBLIC, 'index.html'), 'utf8')
+  const refs = [...html.matchAll(/(?<![:\w-])(?:src|href)="([^"]+)"/g)].map(m => m[1])
+  assert.ok(refs.length >= 5)
+  for (const r of refs) assert.match(r, /^(?:data:|[\w./-]+$)/, r)
+  const app = await fs.readFile(path.join(PUBLIC, 'app.js'), 'utf8')
+  assert.match(app, /'\/api\/state'/)
+  assert.match(app, /'\/api\/events'/)
+  assert.match(app, /addEventListener\('state'/)
+})
+
+test('tudo o que a tela carrega existe em public/ e é servido', async () => {
+  const html = await fs.readFile(path.join(PUBLIC, 'index.html'), 'utf8')
+  const refs = [...html.matchAll(/(?<![:\w-])(?:src|href)="([^"]+)"/g)].map(m => m[1]).filter(r => !r.startsWith('data:'))
+  const shoelace = ['utilities/base-path.js', ...['drawer', 'badge', 'alert'].map(n => `components/${n}/${n}.js`)].map(f => `vendor/shoelace/${f}`)
+  const s = await startServer({ project: tmp, port: 0 })
+  try {
+    for (const r of [...refs, ...shoelace, 'vendor/VERSIONS.md']) {
+      assert.equal((await fetch(`${s.url}/${r}`)).status, 200, r)
+    }
+  } finally {
+    await s.close()
+  }
+})
+
+/**
+ * Carrega public/app.js no Node com window/document falsos e devolve o objeto
+ * do componente Alpine "dashboard". `withMarked` põe o marked de vendor/ em window.
+ */
+async function loadApp (t, { withMarked = true } = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'demands-app-'))
+  const file = path.join(dir, 'app.mjs')
+  await fs.writeFile(file, await fs.readFile(path.join(PUBLIC, 'app.js'), 'utf8'))
+  let init = null
+  let factory = null
+  const g = globalThis
+  const saved = { window: g.window, document: g.document }
+  const marked = withMarked ? createRequire(import.meta.url)('../dashboard/public/vendor/marked/marked.umd.js') : undefined
+  g.window = {
+    marked,
+    matchMedia: () => ({ matches: false, addEventListener () {} }),
+    Alpine: { data: (name, fn) => { if (name === 'dashboard') factory = fn } }
+  }
+  g.document = {
+    documentElement: { classList: { toggle () {} } },
+    addEventListener: (name, fn) => { if (name === 'alpine:init') init = fn }
+  }
+  t.after(() => { g.window = saved.window; g.document = saved.document })
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    await import(file + `?t=${Date.now()}`)
+    init()
+    return factory()
+  } finally {
+    console.warn = warn
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+}
+
+test('Markdown: HTML embutido aparece como texto, imagens não carregam, só links http(s)', async t => {
+  const app = await loadApp(t)
+  const out = app.renderMarkdown([
+    '## Plano',
+    '',
+    '<script>alert(1)</script>',
+    '',
+    'texto <b>negrito</b> e <img src=x onerror=alert(1)>',
+    '',
+    '![foto](http' + '://exemplo.invalid/a.png)',
+    '',
+    '[ruim](javascript:alert(1)) e [bom](https' + '://exemplo.invalid/pr/1)'
+  ].join('\n'))
+  assert.doesNotMatch(out, /<script/i)
+  assert.doesNotMatch(out, /<b>/)
+  assert.doesNotMatch(out, /<img/i)
+  assert.doesNotMatch(out, /href="javascript:/i)
+  assert.match(out, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/)
+  assert.match(out, /&lt;b&gt;negrito&lt;\/b&gt;/)
+  assert.match(out, /\[imagem: foto\]/)
+  assert.match(out, /<a href="https:\/\/exemplo\.invalid\/pr\/1" target="_blank" rel="noopener noreferrer">bom<\/a>/)
+  assert.match(out, /<h2[^>]*>Plano<\/h2>/)
+})
+
+test('sem marked, o Markdown aparece como texto escapado', async t => {
+  const app = await loadApp(t, { withMarked: false })
+  assert.equal(app.renderMarkdown('<b>x</b>'), '<pre class="raw">&lt;b&gt;x&lt;/b&gt;</pre>')
+})
+
+test('tela: colunas, selos, plano traduzido e linha do tempo do mais novo ao mais antigo', async t => {
+  const app = await loadApp(t)
+  assert.deepEqual(app.columns.map(c => c.label), ['Criada', 'Planejada', 'To-do', 'Fazendo', 'Concluída'])
+
+  const a = demandIn('doing', {
+    id: 'D-AAAAAA',
+    history: [
+      { at: '2026-11-28T10:00:00-03:00', from: null, to: 'created', by: 'voce', machine: 'mac-a', approved: null },
+      { at: '2026-11-28T12:00:00-03:00', from: 'todo', to: 'doing', by: 'voce', machine: 'mac-a', approved: 'auto' }
+    ]
+  })
+  const b = demandIn('created', {
+    id: 'D-BBBBBB',
+    awaiting: 'Aprovar o planejamento',
+    planning: true,
+    history: [{ at: '2026-11-28T11:00:00-03:00', from: null, to: 'created', by: 'voce', machine: 'mac-b', approved: null }]
+  })
+  app.apply({ project: 'p', branch: 'main', autoApprove: true, updatedAt: NOW_ISO, demands: [a, b], errors: [] })
+
+  assert.deepEqual(app.byState('doing').map(d => d.id), ['D-AAAAAA'])
+  assert.deepEqual(app.byState('created').map(d => d.id), ['D-BBBBBB'])
+  assert.equal(app.doingText(a), 'em Fazendo por voce em mac-a')
+  assert.deepEqual(app.timeline.map(e => `${e.id}:${e.to}`), ['D-AAAAAA:doing', 'D-BBBBBB:created', 'D-AAAAAA:created'])
+  assert.equal(app.moveText(app.timeline[0]), 'To-do → Fazendo')
+  assert.match(app.whoText(app.timeline[0]), /aprovado no modo automático/)
+
+  const plan = app.sectionsOf(a).find(s => s.key === 'Plan')
+  assert.equal(plan.label, 'Plano')
+  assert.match(plan.text, /^### Visão geral$/m)
+  assert.match(plan.text, /^### Prompt de execução$/m)
+  assert.match(plan.text, /^#### Goal$/m) // o prompt de execução fica como está
+  assert.deepEqual(app.sectionsOf(b).map(s => s.label), ['Ideia'])
 })

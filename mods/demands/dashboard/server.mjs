@@ -35,14 +35,16 @@ const TYPES = {
 }
 
 // A página só fala com este servidor. Alpine.js (build padrão) avalia as
-// expressões com new Function, por isso 'unsafe-eval'.
+// expressões com new Function, por isso 'unsafe-eval'. O sl-icon do Shoelace lê
+// os ícones "system" (embutidos como data: URL) com fetch, por isso data: em
+// connect-src; nada disso sai da máquina.
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  "connect-src 'self'",
+  "connect-src 'self' data:",
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
