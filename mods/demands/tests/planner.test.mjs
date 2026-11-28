@@ -61,6 +61,19 @@ test('"Steps" do modelo traz as 8 etapas da execução', () => {
   }
 })
 
+test('a entrega não commita a demanda: o mcp__demands__complete faz isso', () => {
+  const template = read(TEMPLATE)
+  const step8 = /^8\. (.*)$/m.exec(template)?.[1] ?? ''
+  const delivery = template.slice(template.indexOf('#### Delivery'))
+  for (const [name, text] of [['etapa 8', step8], ['Delivery', delivery]]) {
+    assert.doesNotMatch(text, /demands\/\{\{id\}\}/, `${name} cita o arquivo da demanda`)
+  }
+  assert.match(step8, /git add/)
+  assert.match(step8, /push/)
+  assert.ok(step8.indexOf('PR') < step8.indexOf('mcp__demands__complete'), 'o PR vem antes do complete')
+  assert.match(step8, /não commite o arquivo da demanda/i)
+})
+
 test('o planejador não tem ferramentas de edição', () => {
   const fm = frontmatter(AGENT)
   assert.equal(fm.name, 'planner')

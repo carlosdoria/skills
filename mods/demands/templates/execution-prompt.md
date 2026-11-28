@@ -36,7 +36,7 @@ O plano completo está em `demands/{{id}}.md`. Use-o como referência: o conteú
 5. Revise a mudança antes de commitar: com o revisor da linguagem, se o projeto tiver um (ex.: `typescript-reviewer`); senão, com o agente `skills:revisor`, se estiver instalado; senão, com uma revisão própria em contexto limpo, relendo o diff inteiro como quem não o escreveu. Corrija o que for bug ou risco e rode os testes de novo.
 6. Verificação, nesta ordem, com os comandos de "How to verify": build (se falhar, pare e corrija antes de seguir), tipos, lint, testes completos, busca de segredos nos arquivos alterados (chaves, tokens, senhas, `.env`) e revisão do diff contra a base (nada fora do escopo, nada esquecido). Monte um relatório curto com PASS, FAIL ou "não se aplica" para cada item.
 7. Confira cada critério de aceite, um a um, com a evidência (teste ou comando rodado) que mostra que ele foi atendido. Critério sem evidência não está atendido: volte à etapa 3.
-8. Commite o código junto com o arquivo da demanda (`demands/{{id}}.md`), abra o PR e chame `mcp__demands__complete` com o id e o link do PR. Só chame com a verificação passando e todos os critérios atendidos. Depois, commite e envie para a mesma branch o arquivo da demanda já Concluída, para o PR levá-la assim.
+8. Commite só o código, com `git add` nos caminhos dele, sem incluir nem citar a pasta de demandas no comando. Faça push da branch, abra o PR e chame `mcp__demands__complete` com o id e o link do PR. Só chame com a verificação passando e todos os critérios atendidos. Não commite o arquivo da demanda: depois da aprovação, o próprio `mcp__demands__complete` faz o commit e o push dele nesta branch, e a trava fecha.
 
 #### Acceptance criteria
 <!-- Copie os itens "- [ ] " de "Acceptance criteria" do plano, sem mudar o texto. -->
@@ -56,6 +56,6 @@ O plano completo está em `demands/{{id}}.md`. Use-o como referência: o conteú
 
 #### Delivery
 - Branch: {{nome da branch, no padrão do projeto}}.
-- Commits: pequenos, no estilo do projeto, levando o código e `demands/{{id}}.md`.
+- Commits: pequenos, no estilo do projeto, só com o código. O arquivo da demanda entra no PR pelo `mcp__demands__complete`.
 - PR: {{título do PR}}; a descrição diz o que mudou, como verificar e traz o relatório da etapa 6.
 - Fim: `mcp__demands__complete` com o link do PR. O merge fica com quem revisa.
