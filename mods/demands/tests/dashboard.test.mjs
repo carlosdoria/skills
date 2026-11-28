@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
 
 import { createStorage } from '../lib/storage.mjs'
 import { fsNode } from '../lib/fs-node.mjs'
@@ -223,6 +224,46 @@ test('manda ": ping" a cada 15 s', async () => {
     mock.timers.reset()
     sub?.close()
     await s?.close()
+  }
+})
+
+/**
+ * Roda o CLI e espera a linha com a URL. Resolve com { url, child } ou rejeita
+ * se o processo sair antes (ou em 10 s), com o que ele escreveu.
+ */
+function runCli (script, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`sem URL em 10 s: ${out}`)) }, 10000)
+    const onData = chunk => {
+      out += chunk
+      const url = /http:\/\/127\.0\.0\.1:\d+/.exec(out)?.[0]
+      if (url) { clearTimeout(timer); resolve({ url, child }) }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', chunk => { out += chunk })
+    child.on('exit', code => { clearTimeout(timer); reject(new Error(`o CLI saiu com ${code} sem ouvir: ${out}`)) })
+  })
+}
+
+test('CLI sobe quando o caminho do plugin passa por um link simbólico', async () => {
+  const links = await fs.mkdtemp(path.join(os.tmpdir(), 'demands-link-'))
+  const plugin = path.join(links, 'plugin')
+  await fs.symlink(fileURLToPath(new URL('..', import.meta.url)), plugin, 'dir')
+  let child
+  try {
+    const run = await runCli(path.join(plugin, 'dashboard', 'server.mjs'), ['--project', tmp, '--port', '0'])
+    child = run.child
+    const state = await (await fetch(`${run.url}/api/state`)).json()
+    assert.deepEqual(state.demands.map(d => d.id), [ID])
+  } finally {
+    if (child && child.exitCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve))
+      child.kill('SIGTERM')
+      await exited
+    }
+    await fs.rm(links, { recursive: true, force: true })
   }
 })
 

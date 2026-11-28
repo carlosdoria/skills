@@ -6,7 +6,7 @@
 // Uso: node server.mjs --project <pasta> [--port N]
 
 import http from 'node:http'
-import { watch } from 'node:fs'
+import { realpathSync, watch } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
@@ -331,4 +331,16 @@ async function main () {
   process.on('SIGTERM', stop)
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
+// Roda o CLI só quando este arquivo é o script principal. O Node resolve links
+// simbólicos no import.meta.url, mas não no argv[1]: compara os caminhos reais,
+// para o dashboard subir mesmo quando o caminho do plugin passa por um link.
+function isMain () {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (isMain()) main()
