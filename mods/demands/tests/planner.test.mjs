@@ -98,6 +98,20 @@ test('o planejador traz as regras, as 8 partes do plano e o modelo', () => {
   }
 })
 
+test('o planner.md tem uma cópia exata de templates/execution-prompt.md entre os marcadores', () => {
+  const lines = read(AGENT).split('\n')
+  const start = lines.indexOf('<!-- execution-prompt:start -->')
+  const end = lines.indexOf('<!-- execution-prompt:end -->')
+  assert.ok(start >= 0 && end > start, 'planner.md sem os marcadores <!-- execution-prompt:start --> e <!-- execution-prompt:end -->')
+  const block = lines.slice(start + 1, end).join('\n')
+  assert.equal(block, read(TEMPLATE).replace(/\n$/, ''),
+    'o modelo dentro de planner.md difere de templates/execution-prompt.md: copie o arquivo de novo, na íntegra, entre os marcadores')
+})
+
+test('o planner.md não procura o modelo por variável de ambiente', () => {
+  assert.doesNotMatch(read(AGENT), /CLAUDE_PLUGIN_ROOT|PLUGIN_DIRS/)
+})
+
 test('os arquivos adaptados dão crédito ao ECC', () => {
   for (const p of [AGENT, TEMPLATE]) {
     const text = read(p)
