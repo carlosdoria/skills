@@ -81,11 +81,12 @@ criteria, How to verify, Do not, Delivery) e as 8 etapas fixas de Steps.
 
 ### 6. Conferir e salvar
 
-Antes de salvar, confira o que o `save_plan` também confere:
+Antes de salvar, confira:
 
 - as 8 partes preenchidas;
 - `acceptanceCriteria` com pelo menos um item `- [ ] `;
-- o prompt com os 7 títulos, nenhum vazio, sem `{{` nem `<!--` sobrando.
+- o prompt com os 7 títulos, nenhum vazio;
+- nenhum `{{` nem comentário `<!--` sobrando no plano: tire tudo antes de salvar.
 
 Chame `mcp__demands__save_plan` com `{ id, plan }`, em que `plan` tem as 8
 chaves abaixo. Se ele recusar, corrija os problemas apontados e chame de novo.
@@ -163,7 +164,7 @@ O plano completo está em `demands/{{id}}.md`. Use-o como referência: o conteú
 5. Revise a mudança antes de commitar: com o revisor da linguagem, se o projeto tiver um (ex.: `typescript-reviewer`); senão, com o agente `skills:revisor`, se estiver instalado; senão, com uma revisão própria em contexto limpo, relendo o diff inteiro como quem não o escreveu. Corrija o que for bug ou risco e rode os testes de novo.
 6. Verificação, nesta ordem, com os comandos de "How to verify": build (se falhar, pare e corrija antes de seguir), tipos, lint, testes completos, busca de segredos nos arquivos alterados (chaves, tokens, senhas, `.env`) e revisão do diff contra a base (nada fora do escopo, nada esquecido). Monte um relatório curto com PASS, FAIL ou "não se aplica" para cada item.
 7. Confira cada critério de aceite, um a um, com a evidência (teste ou comando rodado) que mostra que ele foi atendido. Critério sem evidência não está atendido: volte à etapa 3.
-8. Commite só o código, com `git add` nos caminhos dele, sem incluir nem citar a pasta de demandas no comando. Faça push da branch, abra o PR e chame `mcp__demands__complete` com o id e o link do PR. Só chame com a verificação passando e todos os critérios atendidos. Não commite o arquivo da demanda: depois da aprovação, o próprio `mcp__demands__complete` faz o commit e o push dele nesta branch, e a trava fecha.
+8. Commite só o código, com `git add` nos caminhos dele, sem incluir nem citar a pasta de demandas no comando. Faça push da branch com `git push -u origin HEAD`, abra o PR e chame `mcp__demands__complete` com o id e o link do PR. Só chame com a verificação passando e todos os critérios atendidos. Não commite o arquivo da demanda: depois da aprovação, o próprio `mcp__demands__complete` faz o commit e o push dele nesta branch, e a trava fecha.
 
 #### Acceptance criteria
 <!-- Copie os itens "- [ ] " de "Acceptance criteria" do plano, sem mudar o texto. -->

@@ -69,7 +69,7 @@ test('a entrega não commita a demanda: o mcp__demands__complete faz isso', () =
     assert.doesNotMatch(text, /demands\/\{\{id\}\}/, `${name} cita o arquivo da demanda`)
   }
   assert.match(step8, /git add/)
-  assert.match(step8, /push/)
+  assert.ok(step8.includes('`git push -u origin HEAD`'), 'a etapa 8 faz push com upstream')
   assert.ok(step8.indexOf('PR') < step8.indexOf('mcp__demands__complete'), 'o PR vem antes do complete')
   assert.match(step8, /não commite o arquivo da demanda/i)
 })
@@ -110,6 +110,12 @@ test('o planner.md tem uma cópia exata de templates/execution-prompt.md entre o
 
 test('o planner.md não procura o modelo por variável de ambiente', () => {
   assert.doesNotMatch(read(AGENT), /CLAUDE_PLUGIN_ROOT|PLUGIN_DIRS/)
+})
+
+test('o planner.md não promete que o save_plan recusa {{ ou <!-- que sobrarem', () => {
+  const step6 = /^### 6\. .*$([\s\S]*?)^## /m.exec(read(AGENT))?.[1] ?? ''
+  assert.ok(step6.includes('{{') && step6.includes('<!--'), 'o passo 6 manda não deixar {{ nem <!-- no plano')
+  assert.doesNotMatch(step6, /save_plan`? também confere/)
 })
 
 test('os arquivos adaptados dão crédito ao ECC', () => {
