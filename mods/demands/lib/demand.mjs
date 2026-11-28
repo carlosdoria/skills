@@ -32,9 +32,9 @@ import { ID_REGEX } from './ids.mjs'
  * }} Plan
  */
 
-export const SECTIONS = ['Idea', 'Questions and answers', 'Plan', 'Execution']
+export const SECTIONS = Object.freeze(['Idea', 'Questions and answers', 'Plan', 'Execution'])
 
-export const PLAN_SECTIONS = {
+export const PLAN_SECTIONS = Object.freeze({
   overview: 'Overview',
   requirements: 'Requirements',
   acceptanceCriteria: 'Acceptance criteria',
@@ -43,7 +43,7 @@ export const PLAN_SECTIONS = {
   testingStrategy: 'Testing strategy',
   risks: 'Risks and mitigations',
   executionPrompt: 'Execution prompt'
-}
+})
 
 const STATES = ['created', 'planned', 'todo', 'doing', 'done']
 const HEADER_KEYS = ['version', 'id', 'title', 'state', 'planning', 'awaiting', 'doing_by', 'approved_prompt', 'branch', 'pr', 'history']

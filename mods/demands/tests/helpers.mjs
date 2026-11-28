@@ -1,6 +1,9 @@
 // Helpers compartilhados pelos testes do plugin de demandas.
 // Dono: frente lib-core. Nas outras frentes, só leitura.
 
+import { newDemand, withPlan } from '../lib/demand.mjs'
+import { sha256Hex } from '../lib/hash.mjs'
+
 /** Identidade padrão dos testes: esta máquina e esta pasta. */
 export const ME = Object.freeze({ who: 'voce', machine: 'mac-a', folder: '/tmp/project' })
 
@@ -40,4 +43,20 @@ export function fullPlan () {
       'Branch própria, commits pequenos e PR.'
     ].join('\n')
   }
+}
+
+/**
+ * Demanda coerente com o estado pedido, montada campo a campo (sem passar por
+ * `transition`): `planned` já tem o plano completo; `todo` também tem o hash do
+ * prompt aprovado; `doing` está com `doing_by = ME`; `done` tem PR e `doing_by` nulo.
+ * @param {'created' | 'planned' | 'todo' | 'doing' | 'done'} state
+ * @param {object} [overrides] campos que substituem os do resultado
+ */
+export function demandIn (state, overrides = {}) {
+  let d = newDemand({ id: 'D-K3F9X2', title: 'Exportar relatório', idea: 'Exportar o relatório em CSV.', now: NOW, by: ME.who, machine: ME.machine })
+  if (state !== 'created') d = withPlan(d, fullPlan())
+  if (['todo', 'doing', 'done'].includes(state)) d.approved_prompt = sha256Hex(fullPlan().executionPrompt)
+  if (state === 'doing') d.doing_by = { ...ME }
+  if (state === 'done') d.pr = 'https://example.com/pr/1'
+  return { ...d, state, ...overrides }
 }
