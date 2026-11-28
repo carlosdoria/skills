@@ -1,0 +1,155 @@
+// Mundo simulado para os testes do mod (claude plugin test): os hooks daqui
+// ficam abaixo do plugin e fazem o papel do engine (arquivos, processos,
+// ambiente, agentes, diálogos e notificações).
+import type { On } from 'claude-code'
+import { createStorage, type Demand, type Plan } from '../hooks/lib'
+// @ts-expect-error tests/helpers.mjs não tem .d.ts; tipos declarados abaixo
+import * as shared from './helpers.mjs'
+
+type MemoryFs = {
+  files: Map<string, string>
+  read(path: string): Promise<string>
+  write(path: string, text: string): Promise<void>
+  list(dir: string): Promise<string[]>
+  exists(path: string): Promise<boolean>
+}
+const memoryFs: (initial?: Record<string, string>) => MemoryFs = shared.memoryFs
+export const fullPlan: () => Plan = shared.fullPlan
+export const demandIn: (state: Demand['state'], overrides?: Partial<Demand>) => Demand = shared.demandIn
+export const NOW: string = shared.NOW
+
+/** Pasta do plugin, como $.plugin.root a vê (o $ do teste é o do engine). */
+export const PLUGIN_ROOT: string = (import.meta as unknown as { dir: string }).dir.replace(/\/tests$/, '')
+/** Raiz do repositório do plugin (público). */
+export const SKILLS_ROOT: string = PLUGIN_ROOT.replace(/\/mods\/demands$/, '')
+
+export const DISMISS = Symbol('dismiss')
+export const HOME = '/home/u'
+
+type Answer = string | typeof DISMISS
+type Options = {
+  cwd?: string
+  /** Saída de `git rev-parse --show-toplevel`; null = fora de um repositório git. */
+  toplevel?: string | null
+  withoutConfig?: boolean
+  config?: Record<string, unknown>
+  demands?: Demand[]
+  /** Arquivos extras em <raiz>/demands/, por nome. */
+  extras?: Record<string, string>
+  /** Arquivos com caminho absoluto. */
+  files?: Record<string, string>
+  agents?: Array<{ id: string, type: string }>
+  answers?: Answer[]
+  autoApprove?: boolean
+  userName?: string | null
+  hostname?: string
+  /** Faz fs.* falhar, para testar a negação por falha. */
+  brokenFs?: boolean
+  /** Simula o processo do dashboard: 'alive' fica rodando, 'exits' termina logo. */
+  spawn?: 'alive' | 'exits'
+}
+
+export type World = ReturnType<typeof world>
+
+/**
+ * Liga o mundo simulado. Chame dentro do teste, antes de agir.
+ * As demandas recebidas são gravadas pelo armazenamento real, em memória.
+ */
+export async function setup (on: On, options: Options = {}) {
+  const w = world(on, options)
+  if (!options.withoutConfig) {
+    await w.store.init()
+    if (options.config || options.autoApprove !== undefined) {
+      await w.fs.write(`${w.root}/demands/config.json`, JSON.stringify({ version: 1, autoApprove: options.autoApprove ?? false, ...options.config }))
+    }
+  }
+  for (const d of options.demands ?? []) await w.store.write(d)
+  for (const [name, text] of Object.entries(options.extras ?? {})) await w.fs.write(`${w.root}/demands/${name}`, text)
+  return w
+}
+
+function world (on: On, options: Options) {
+  const cwd = options.cwd ?? '/p'
+  const toplevel = options.toplevel === undefined ? '/p' : options.toplevel
+  const root = toplevel ?? cwd
+  const fs = memoryFs(options.files ?? {})
+  const store = createStorage({ root, fs })
+  const answers = [...(options.answers ?? [])]
+  const questions: Array<{ question: string, options: string[] }> = []
+  const notifications: Array<{ text: string, title?: string, key?: string }> = []
+  const runs: string[][] = []
+  const spawns: string[][] = []
+  const commands: string[] = []
+  const tools: Array<{ name: string, isDeferred?: unknown, inputSchema?: unknown }> = []
+  const failFs = () => { if (options.brokenFs) throw new Error('disco indisponível') }
+
+  on('session.cwd', () => ({ value: cwd }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? HOME : undefined }))
+  on('agent.list', () => ({ value: (options.agents ?? []).map(a => ({ ...a, description: 'agente', status: 'running' })) as never }))
+
+  on('fs.read', async (_, e) => { failFs(); return { value: await fs.read(e.path) } })
+  on('fs.write', async (_, e) => { failFs(); await fs.write(e.path, e.text); return { value: undefined } })
+  on('fs.exists', async (_, e) => { failFs(); return { value: await fs.exists(e.path) } })
+  on('fs.list', async (_, e) => {
+    failFs()
+    const names = await fs.list(e.path)
+    return { value: names.map((name: string) => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false })) }
+  })
+
+  on('process.run', (_, e) => {
+    const argv = [...e.argv]
+    runs.push(argv)
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    const fail = (stderr: string) => ({ value: { exitCode: 128, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    const line = argv.join(' ')
+    if (line === 'git rev-parse --show-toplevel') return toplevel === null ? fail('fatal: not a git repository') : ok(toplevel + '\n')
+    if (line === 'git config user.name') return options.userName === null || toplevel === null ? fail('') : ok((options.userName ?? 'voce') + '\n')
+    if (line === 'hostname -s') return ok((options.hostname ?? 'mac-a') + '\n')
+    if (argv[0] === 'open') return ok('')
+    return fail(`comando não simulado: ${line}`)
+  })
+
+  on('process.spawn', (async function * (_: unknown, e: { argv: readonly string[] }) {
+    spawns.push([...e.argv])
+    if (options.spawn === 'exits') return { code: 1, signal: null }
+    yield { stream: 'stdout' as const, text: 'ouvindo\n' }
+    await new Promise(() => {}) // o servidor fica rodando
+    return { code: 0, signal: null }
+  }) as never)
+
+  on('tool.call', (_, e) => {
+    if (e.tool === 'AskUserQuestion') {
+      const q = (e as unknown as { questions: Array<{ question: string, options: Array<{ label: string }> }> }).questions[0]!
+      questions.push({ question: q.question, options: q.options.map(o => o.label) })
+      const answer = answers.shift()
+      if (answer === undefined) throw new Error(`pergunta sem resposta preparada: ${q.question}`)
+      if (answer === DISMISS) return { deny: 'diálogo fechado' }
+      return { result: { questions: [q], answers: { [q.question]: answer } } } as never
+    }
+    return { result: { ok: true } } as never
+  })
+
+  on('ui.notify', (_, e) => {
+    notifications.push({ text: e.text, title: e.title, key: e.key })
+    return { value: { isSent: true as const, channel: 'terminal_bell' } } as never
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('command.register', (_, e) => { commands.push(e.name); return { value: { command: e.name } } })
+  on('tool.register', (_, e) => { tools.push(e); return { value: { tool: `mcp__demands__${e.name}` } } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  return {
+    root,
+    fs,
+    store,
+    questions,
+    notifications,
+    runs,
+    spawns,
+    commands,
+    tools,
+    /** Lê a demanda direto do arquivo em memória. */
+    async demand (id: string) { return store.read(id) },
+    exists (rel: string) { return fs.files.has(`${root}/${rel}`) }
+  }
+}
