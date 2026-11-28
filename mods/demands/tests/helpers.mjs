@@ -60,3 +60,29 @@ export function demandIn (state, overrides = {}) {
   if (state === 'done') d.pr = 'https://example.com/pr/1'
   return { ...d, state, ...overrides }
 }
+
+/**
+ * Porta de arquivos (FsPort) em memória, com caminhos absolutos como chave.
+ * `files` expõe o Map para o teste conferir ou preparar o conteúdo.
+ * @param {Record<string, string>} [initial]
+ */
+export function memoryFs (initial = {}) {
+  const files = new Map(Object.entries(initial))
+  const dirOf = p => p.slice(0, p.lastIndexOf('/'))
+  return {
+    files,
+    async read (p) {
+      if (!files.has(p)) throw Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' })
+      return files.get(p)
+    },
+    async write (p, text) { files.set(p, String(text)) },
+    async list (dir) {
+      const prefix = dir.replace(/\/+$/, '') + '/'
+      return [...files.keys()].filter(p => p.startsWith(prefix) && !p.slice(prefix.length).includes('/')).map(p => p.slice(prefix.length))
+    },
+    async exists (p) {
+      const clean = p.replace(/\/+$/, '')
+      return files.has(clean) || [...files.keys()].some(k => dirOf(k) === clean || k.startsWith(clean + '/'))
+    }
+  }
+}
