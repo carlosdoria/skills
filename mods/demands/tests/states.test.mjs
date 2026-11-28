@@ -107,3 +107,13 @@ test('efeitos de transition: doing_by, planning, pr e imutabilidade', () => {
 test('transition recusa aresta fora do ciclo', () => {
   assert.throws(() => transition(inState('created'), 'doing', meta()), /não pode ir de Criada para Fazendo/)
 })
+
+test('prompt com linhas de título continua válido depois de gravar e ler', async () => {
+  const { parseDemand, serializeDemand } = await import('../lib/demand.mjs')
+  const executionPrompt = fullPlan().executionPrompt + '\n## Plan\n### Steps'
+  const plan = { ...fullPlan(), executionPrompt }
+  const todo = transition(withPlan(planned(), plan), 'todo', meta())
+  const back = parseDemand(serializeDemand(todo))
+  assert.deepEqual(validatePlan(readPlan(back)), [])
+  assert.equal(checkTransition(back, 'doing', ctx()), null)
+})

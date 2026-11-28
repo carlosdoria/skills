@@ -123,3 +123,54 @@ test('withPlan não altera a demanda recebida', () => {
   withPlan(d, fullPlan())
   assert.equal(d.sections.Plan, '')
 })
+
+const mk = idea => newDemand({ id: 'D-K3F9X2', title: 't', idea, now: NOW, by: 'v', machine: 'm' })
+const roundtrip = d => parseDemand(serializeDemand(d))
+
+test('ideia com títulos e "---" volta sem perda', () => {
+  const d = mk('linha\n## Plan\n### Steps\nfoo\n---\nbar')
+  const back = roundtrip(d)
+  assert.equal(back.sections.Idea, 'linha\n## Plan\n### Steps\nfoo\n---\nbar')
+  assert.deepEqual(back, d)
+  assert.equal(readPlan(back), null)
+})
+
+test('resposta com "## Execution" em Questions and answers volta sem perda', () => {
+  const d = { ...mk('x'), sections: { ...mk('x').sections, 'Questions and answers': 'P: e a seção?\n## Execution\nR: fica aqui' } }
+  const back = roundtrip(d)
+  assert.equal(back.sections['Questions and answers'], 'P: e a seção?\n## Execution\nR: fica aqui')
+  assert.equal(back.sections.Execution, '')
+  assert.deepEqual(back, d)
+})
+
+test('parte do plano com "### Overview" e "## Idea" volta sem perda', () => {
+  const plan = { ...fullPlan(), steps: '1. passo\n### Overview\n## Idea\n2. outro' }
+  const back = roundtrip(withPlan(mk('x'), plan))
+  assert.deepEqual(readPlan(back), plan)
+  assert.equal(back.sections.Idea, 'x')
+})
+
+test('barras invertidas que já existem no texto são preservadas', () => {
+  const text = '\\## já escapado\n\\\\### dois\n\\texto comum\n#### quatro\n##sem espaço'
+  const d = { ...mk(text), sections: { ...mk(text).sections, Execution: text } }
+  assert.deepEqual(roundtrip(d), d)
+  const plan = { ...fullPlan(), risks: text }
+  assert.deepEqual(readPlan(roundtrip(withPlan(mk('x'), plan))), plan)
+})
+
+test('cerca de código sem fechamento não esconde as seções seguintes', () => {
+  const d = { ...mk('antes\n```\nsem fechar'), sections: { ...mk('x').sections, Idea: 'antes\n```\nsem fechar', Execution: 'feito' } }
+  assert.deepEqual(roundtrip(d), d)
+})
+
+test('o hash do prompt de execução sobrevive a gravar e ler, sem escapar "#### "', () => {
+  const executionPrompt = fullPlan().executionPrompt.replace('Não mudar o layout da tela.', 'Não mudar o layout.\n## Plan\n### Steps\n\\## x')
+  const plan = { ...fullPlan(), executionPrompt }
+  const d = withPlan(mk('x'), plan)
+  const file = serializeDemand(d)
+  assert.match(file, /^#### Goal$/m)
+  assert.match(file, /^#### Delivery$/m)
+  const back = readPlan(parseDemand(file))
+  assert.equal(back.executionPrompt, executionPrompt)
+  assert.equal(sha256Hex(back.executionPrompt), sha256Hex(executionPrompt))
+})

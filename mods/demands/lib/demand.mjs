@@ -3,8 +3,14 @@
 // Cabeçalho: uma chave por linha, "chave: <valor JSON>" (YAML válido), e
 // "history:" seguido de linhas "  - <objeto JSON>". Na leitura, um valor que não
 // é JSON vira texto, sem o comentário "# ..." do fim da linha; valor vazio é null.
-// Corpo: "## " para as seções e "### " para as partes do plano. Títulos dentro de
-// blocos de código (``` ou ~~~) são conteúdo, não seção.
+// Corpo: "## " para as seções e "### " para as partes do plano.
+//
+// Escape: o texto livre (ideia, perguntas, partes do plano) pode ter linhas que
+// pareceriam estrutura. Na gravação, cada linha do conteúdo que começa com zero ou
+// mais "\" seguidos de "## " ganha mais uma "\" na frente (o Markdown mostra
+// "\## x" como texto); na leitura, uma "\" é retirada. Nas partes do plano vale o
+// mesmo para "## " e "### ". Os títulos "#### " do prompt de execução nunca são
+// escapados: validatePlan e o hash do prompt dependem deles.
 
 import { ID_REGEX } from './ids.mjs'
 
@@ -60,8 +66,20 @@ function clean (text) {
   return String(text ?? '').replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').replace(/\s+$/, '')
 }
 
+// Conteúdo de seção: escapa "## ". Conteúdo de parte do plano: "## " e "### ".
+const SECTION_LINE = /^(\\*## )/gm
+const SECTION_ESCAPED = /^\\(\\*## )/gm
+const PART_LINE = /^(\\*###? )/gm
+const PART_ESCAPED = /^\\(\\*###? )/gm
+
+const escapeSection = text => text.replace(SECTION_LINE, '\\$1')
+const unescapeSection = text => text.replace(SECTION_ESCAPED, '$1')
+const escapePart = text => text.replace(PART_LINE, '\\$1')
+const unescapePart = text => text.replace(PART_ESCAPED, '$1')
+
 /**
- * Divide o texto pelos títulos `prefix + título` conhecidos, fora de blocos de código.
+ * Divide o texto pelos títulos `prefix + título` conhecidos. Como o conteúdo é
+ * gravado com escape, uma linha `prefix + título` é sempre estrutura.
  * @returns {Record<string, string> | null} null se nenhum título aparece
  */
 function splitHeadings (text, prefix, titles) {
@@ -69,13 +87,11 @@ function splitHeadings (text, prefix, titles) {
   let current = null
   let buffer = []
   let found = false
-  let inFence = false
   const flush = () => {
     if (current !== null) out[current] = clean(buffer.join('\n'))
   }
   for (const line of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
-    if (/^\s{0,3}(```|~~~)/.test(line)) inFence = !inFence
-    const title = !inFence && line.startsWith(prefix) ? line.slice(prefix.length).trimEnd() : null
+    const title = line.startsWith(prefix) ? line.slice(prefix.length).trimEnd() : null
     if (title !== null && titles.includes(title)) {
       flush()
       current = title
@@ -216,7 +232,7 @@ export function parseDemand (text) {
 
   const fields = checkHeader(header)
   const found = splitHeadings(lines.slice(end + 1).join('\n'), '## ', SECTIONS) ?? {}
-  const sections = Object.fromEntries(SECTIONS.map(s => [s, found[s] ?? '']))
+  const sections = Object.fromEntries(SECTIONS.map(s => [s, unescapeSection(found[s] ?? '')]))
   return { ...fields, sections }
 }
 
@@ -236,7 +252,7 @@ export function serializeDemand (d) {
   }
   header.push('---')
   const body = SECTIONS.map(s => {
-    const content = clean(d.sections?.[s])
+    const content = escapeSection(clean(d.sections?.[s]))
     return content ? `## ${s}\n\n${content}\n` : `## ${s}\n`
   })
   return header.join('\n') + '\n\n' + body.join('\n')
@@ -250,7 +266,7 @@ export function readPlan (d) {
   const titles = Object.values(PLAN_SECTIONS)
   const found = splitHeadings(d?.sections?.Plan, '### ', titles)
   if (!found) return null
-  return Object.fromEntries(Object.entries(PLAN_SECTIONS).map(([key, title]) => [key, found[title] ?? '']))
+  return Object.fromEntries(Object.entries(PLAN_SECTIONS).map(([key, title]) => [key, unescapePart(found[title] ?? '')]))
 }
 
 /**
@@ -260,7 +276,7 @@ export function readPlan (d) {
  */
 export function withPlan (d, plan) {
   const text = Object.entries(PLAN_SECTIONS).map(([key, title]) => {
-    const content = clean(plan?.[key])
+    const content = escapePart(clean(plan?.[key]))
     return content ? `### ${title}\n\n${content}` : `### ${title}`
   }).join('\n\n')
   return { ...d, sections: { ...d.sections, Plan: text } }
