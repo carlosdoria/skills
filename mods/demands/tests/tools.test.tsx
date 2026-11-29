@@ -557,3 +557,16 @@ test('achado 10: falha ao gravar a cópia de W não deixa S em Fazendo', async (
   expect((await r.demand('D-K3F9X2')).state).toBe('todo')
   expect((await edits($, `${S}/src/a.ts`)).deny).toContain('/demands-next')
 })
+
+test('achado 13: a instrução de cd escapa a pasta para o shell', async ($, on) => {
+  const evil = "feat/x';touch${IFS}OWNED;#"
+  const wt = "/r/app-feat-x';touch${IFS}OWNED;#"
+  const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], answers: ['Executar'] })
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: evil })
+  expect(res.isError).toBeUndefined()
+  expect(res.result.worktree).toBe(wt)
+  const quoted = `'${wt.replace(/'/g, "'\\''")}'`
+  expect(res.text).toContain(`cd ${quoted}`)
+  expect(res.text).not.toContain(`cd '${wt}'`)
+  expect(worktreeRuns(r)).toEqual([[['git', 'worktree', 'add', wt, '-b', evil], S]])
+})

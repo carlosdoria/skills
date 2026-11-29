@@ -144,11 +144,16 @@ async function savePlan ($: EngineInterface, ctx: Ctx, input: Input): Promise<An
   return ok(`Plano salvo: ${d.id} está em Planejada. Peça a aprovação com mcp__demands__execute.`, summary(next))
 }
 
-/** Demanda em Fazendo: a resposta diz onde trabalhar. */
+/** Texto entre aspas simples para o shell POSIX: cada ' vira '\''. */
+export function shellQuote (text: string): string {
+  return `'${text.replace(/'/g, "'\\''")}'`
+}
+
+/** Demanda em Fazendo: a resposta diz onde trabalhar (o caminho também vai como dado em `worktree`). */
 function started (d: Demand, worktree: string): Answer {
   return ok(
     `Aprovado: ${d.id} está em Fazendo na branch ${d.branch}, na worktree ${worktree}. ` +
-      `A partir de agora, trabalhe em ${worktree}: edite por caminho absoluto ou rode os comandos com cd '${worktree}'. ` +
+      `A partir de agora, trabalhe em ${worktree}: edite por caminho absoluto ou rode os comandos com cd ${shellQuote(worktree)}. ` +
       'Siga o Prompt de execução aprovado e termine com mcp__demands__complete.',
     { ...summary(d), branch: d.branch, worktree, executionPrompt: readPlan(d)?.executionPrompt ?? '' }
   )
