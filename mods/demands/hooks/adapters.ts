@@ -109,16 +109,19 @@ export async function defaultBranches ($: EngineInterface, dir: string): Promise
   return names
 }
 
-/** Pasta da worktree com a branch, por `git worktree list --porcelain`; null se não há. */
-export async function worktreeOf ($: EngineInterface, dir: string, branch: string): Promise<string | null> {
+/** Worktrees do repositório, por `git worktree list --porcelain`. */
+export async function worktreeList ($: EngineInterface, dir: string): Promise<{ path: string, branch: string | null }[]> {
   const r = await git($, ['git', 'worktree', 'list', '--porcelain'], dir)
-  if (r.exitCode !== 0) return null
-  for (const block of r.stdout.split(/\n\s*\n/)) {
-    const path = /^worktree (.+)$/m.exec(block)?.[1]
-    const name = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1]
-    if (path && name === branch) return path.trim()
-  }
-  return null
+  if (r.exitCode !== 0) return []
+  return r.stdout.split(/\n\s*\n/).map(block => ({
+    path: (/^worktree (.+)$/m.exec(block)?.[1] ?? '').trim(),
+    branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1]?.trim() ?? null
+  })).filter(w => w.path !== '')
+}
+
+/** Pasta da worktree com a branch; null se não há. */
+export async function worktreeOf ($: EngineInterface, dir: string, branch: string): Promise<string | null> {
+  return (await worktreeList($, dir)).find(w => w.branch === branch)?.path ?? null
 }
 
 /**

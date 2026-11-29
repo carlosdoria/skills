@@ -518,3 +518,42 @@ test('achado 8: W trocada para a main durante o diálogo do complete não envia'
   expect(r.runs.some(argv => argv[0] === 'git' && ['commit', 'push'].includes(argv[1] ?? ''))).toBe(false)
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
 })
+
+const edits = ($: any, path: string) => $.tool.call({ tool: 'Edit', file_path: path, old_string: 'a', new_string: 'b' } as never)
+
+test('achado 10: push que falha fecha a trava em S e deixa as cópias coerentes', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'push', answers: ['Concluir'] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('git push -u origin HEAD')
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('done')
+  expect(r.exists('demands/D-K3F9X2.md')).toBe(false) // S devolvida ao HEAD (nunca commitada lá)
+  expect((await edits($, `${W}/src/a.ts`)).deny).toContain('/demands-next')
+})
+
+test('achado 10: chamar complete de novo retoma o envio sem perguntar', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'push', gitFailsTimes: 1, answers: ['Concluir'] })
+  expect((await call($, 'complete', { id: 'D-K3F9X2', pr: PR })).isError).toBe(true)
+  const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(again.isError).toBeUndefined()
+  expect(again.text).toContain('retomada')
+  expect(r.questions).toHaveLength(1)
+  expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'commit')).toHaveLength(1)
+  expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'push')).toHaveLength(2)
+})
+
+test('achado 10: commit que falha é refeito na retomada', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'commit', gitFailsTimes: 1, answers: ['Concluir'] })
+  expect((await call($, 'complete', { id: 'D-K3F9X2', pr: PR })).isError).toBe(true)
+  const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(again.isError).toBeUndefined()
+  expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'commit')).toHaveLength(2)
+})
+
+test('achado 10: falha ao gravar a cópia de W não deixa S em Fazendo', async ($, on) => {
+  const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], failWritesUnder: W, answers: ['Executar'] })
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(res.isError).toBe(true)
+  expect((await r.demand('D-K3F9X2')).state).toBe('todo')
+  expect((await edits($, `${S}/src/a.ts`)).deny).toContain('/demands-next')
+})

@@ -4,7 +4,7 @@
 import type { EngineInterface, On } from 'claude-code'
 import { askUser, requestApproval } from './approval'
 import {
-  configChangedOutsidePlugin, currentBranch, defaultBranches, fsFromMod, git, localIdentity, projectStore, sessionWork, worktreeOf, worktreePathFor
+  configChangedOutsidePlugin, currentBranch, defaultBranches, fsFromMod, git, localIdentity, projectStore, sessionWork, worktreeList, worktreeOf, worktreePathFor
 } from './adapters'
 import {
   PLAN_SECTIONS, activeDemand, checkTransition, createStorage, readPlan, transition, validatePlan, withPlan,
@@ -167,9 +167,30 @@ async function prepareWorktree ($: EngineInterface, ctx: Ctx, branch: string): P
   return worktree
 }
 
-/** Grava a demanda nas raízes dadas (S e W), sem repetir. */
+/**
+ * Grava a demanda nas raízes dadas (S e W), sem repetir. Se uma gravação
+ * falhar, desfaz as anteriores (volta o texto de antes, ou apaga a cópia que
+ * não existia) e lança: nenhuma cópia fica pela metade.
+ */
 async function writeCopies ($: EngineInterface, d: Demand, roots: string[]) {
-  for (const root of [...new Set(roots)]) await createStorage({ root, fs: fsFromMod($) }).write(d)
+  const fs = fsFromMod($)
+  const written: { path: string, before: string | null }[] = []
+  try {
+    for (const root of [...new Set(roots)]) {
+      const path = `${root}/demands/${d.id}.md`
+      const before = (await fs.exists(path)) ? await fs.read(path) : null
+      await createStorage({ root, fs }).write(d)
+      written.push({ path, before })
+    }
+  } catch (err) {
+    for (const { path, before } of written.reverse()) {
+      try {
+        if (before === null) await git($, ['rm', '-f', '--', path], '/')
+        else await fs.write(path, before)
+      } catch { /* segue desfazendo as outras */ }
+    }
+    throw new Error(`não deu para gravar as cópias de ${d.id} (${err instanceof Error ? err.message : String(err)}); nenhuma cópia mudou`)
+  }
 }
 
 /** Cria a worktree a partir do HEAD de S e põe a demanda (em To-do) em Fazendo, nas duas cópias. */
@@ -181,7 +202,12 @@ async function startWork ($: EngineInterface, ctx: Ctx, todo: Demand, branch: st
     return { isError: true, result: null, text: `${todo.id} ficou em To-do: não deu para criar a worktree ${worktree} (${detail}).` }
   }
   const doing = { ...transition(todo, 'doing', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx) }), branch }
-  await writeCopies($, doing, [ctx.root, worktree])
+  try {
+    await writeCopies($, doing, [ctx.root, worktree])
+  } catch (err) {
+    await ctx.store.write(todo)
+    return { isError: true, result: null, text: `${todo.id} ficou em To-do: a worktree ${worktree} foi criada, mas ${err instanceof Error ? err.message : String(err)}. Peça de novo depois de conferir a pasta.` }
+  }
   return started(doing, worktree)
 }
 
@@ -291,6 +317,8 @@ async function refuseIfNotOnBranch ($: EngineInterface, worktree: string, branch
 async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
   const id = requireText(input, 'id')
   const pr = str(input.pr).trim()
+  const resumed = await resumeComplete($, ctx, id, pr)
+  if (resumed !== null) return resumed
   const { d, worktree } = await completeChecks($, ctx, id, pr)
   const answer = await requestApproval($, { store: ctx.store, demand: d, autoApprove: ctx.autoApprove },
     `PR da ${d.id} aberto: ${pr}. Marcar como Concluída e enviar a demanda para o PR?`, ['Concluir', 'Ainda não'])
@@ -298,43 +326,82 @@ async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<An
   const after = await completeChecks($, ctx, id, pr)
   if (after.worktree !== worktree) refuse(`a worktree de ${d.id} mudou durante a aprovação; peça de novo`)
 
-  // Na worktree: grava Concluída e envia para o PR. Sem demanda ativa a trava
-  // fecha o commit do agente; quem envia é o plugin, por $.process.run.
+  // Concluída nas duas cópias antes de qualquer git: a trava fecha em S e em W
+  // mesmo que o envio falhe. Depois: commit e push em W; S volta ao HEAD.
   const done = transition(after.d, 'done', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), pr })
-  await writeCopies($, done, [worktree])
-  const file = `demands/${d.id}.md`
-  // O commit leva só o arquivo da demanda (--only), mesmo com outras coisas staged em W.
-  const steps = [['git', 'add', file], ['git', 'commit', '--only', '-m', `docs: demanda ${d.id} concluída`, '--', file], ['git', 'push', '-u', 'origin', 'HEAD']]
-  for (const argv of steps) {
-    if (argv[1] !== 'add') await refuseIfNotOnBranch($, worktree, d.branch as string)
-    if (argv[1] === 'push') {
-      const extra = await committedExtra($, worktree, file)
-      if (extra !== null) {
-        return { isError: true, result: null, text: `${d.id}: o commit em ${worktree} levou outros arquivos (${extra}); não enviei. Peça ao usuário para conferir e enviar à mão.` }
-      }
-    }
-    const failure = await runGit($, worktree, argv)
-    if (failure !== null) {
-      return {
-        isError: true,
-        result: null,
-        text: `${d.id} está Concluída em ${worktree}, mas \`${argv.join(' ')}\` falhou (${failure}). ` +
-          `Peça ao usuário para commitar e enviar ${file} à mão nessa worktree: o agente não consegue, a trava está fechada.`
-      }
-    }
-  }
+  const session = d.doing_by?.folder ?? null
+  await writeCopies($, done, [worktree, ...(session ? [session] : [])])
+  return finishComplete($, done, worktree, session, pr, false)
+}
 
-  // Em S: a cópia volta ao HEAD (a main mostra To-do até o merge) ou some, se nunca foi commitada.
-  const session = d.doing_by?.folder
+/**
+ * Envia a demanda já Concluída em W (commit só dela e push) e devolve S ao
+ * HEAD. Idempotente: na retomada, só commita se o arquivo ainda tem mudança.
+ */
+async function finishComplete ($: EngineInterface, done: Demand, worktree: string, session: string | null, pr: string, resumed: boolean): Promise<Answer> {
+  const file = `demands/${done.id}.md`
+  const problems: string[] = []
+  const sent = await sendDemand($, worktree, file, done.id, done.branch as string)
+  if (sent !== null) problems.push(`${sent} Peça ao usuário para commitar e enviar ${file} à mão em ${worktree}, ou chame mcp__demands__complete de novo para retomar: o agente não consegue pelo terminal, a trava está fechada.`)
   if (session && session !== worktree) {
-    const inHead = (await git($, ['git', 'cat-file', '-e', `HEAD:${file}`], session)).exitCode === 0
-    const argv = inHead ? ['git', 'checkout', 'HEAD', '--', file] : ['rm', '-f', '--', `${session}/${file}`]
-    const failure = await runGit($, session, argv)
-    if (failure !== null) {
-      return { isError: true, result: null, text: `${d.id} foi concluída e enviada, mas \`${argv.join(' ')}\` falhou em ${session} (${failure}). Rode esse comando à mão em ${session}.` }
-    }
+    const restored = await restoreSession($, session, file)
+    if (restored !== null) problems.push(restored)
   }
-  return ok(`Concluída: ${d.id}, com o PR ${pr}. ${file} foi commitado e enviado na worktree ${worktree}.`, { ...summary(done), worktree })
+  if (problems.length) return { isError: true, result: null, text: `${done.id} está Concluída em ${worktree} (a trava já fechou), mas: ${problems.join(' ')}` }
+  const how = resumed ? 'Conclusão retomada: ' : ''
+  return ok(`${how}Concluída: ${done.id}, com o PR ${pr}. ${file} foi commitado e enviado na worktree ${worktree}.`, { ...summary(done), worktree })
+}
+
+/** Commit só do arquivo da demanda (se tiver mudança) e push, em W. Devolve o problema ou null. */
+async function sendDemand ($: EngineInterface, worktree: string, file: string, id: string, branch: string): Promise<string | null> {
+  try {
+    const status = await git($, ['git', 'status', '--porcelain', '--', file], worktree)
+    if (status.exitCode !== 0) return `\`git status\` falhou em ${worktree}.`
+    if (status.stdout.trim() !== '') {
+      for (const argv of [['git', 'add', file], ['git', 'commit', '--only', '-m', `docs: demanda ${id} concluída`, '--', file]]) {
+        await refuseIfNotOnBranch($, worktree, branch)
+        const failure = await runGit($, worktree, argv)
+        if (failure !== null) return `\`${argv.join(' ')}\` falhou (${failure}).`
+      }
+      const extra = await committedExtra($, worktree, file)
+      if (extra !== null) return `o commit em ${worktree} levou outros arquivos (${extra}); não enviei.`
+    }
+    await refuseIfNotOnBranch($, worktree, branch)
+    const push = ['git', 'push', '-u', 'origin', 'HEAD']
+    const failure = await runGit($, worktree, push)
+    return failure === null ? null : `\`${push.join(' ')}\` falhou (${failure}).`
+  } catch (err) {
+    return err instanceof Error ? `${err.message}.` : String(err)
+  }
+}
+
+/** Em S: a cópia volta ao HEAD (a main mostra To-do até o merge) ou some, se nunca foi commitada. */
+async function restoreSession ($: EngineInterface, session: string, file: string): Promise<string | null> {
+  const inHead = (await git($, ['git', 'cat-file', '-e', `HEAD:${file}`], session)).exitCode === 0
+  const argv = inHead ? ['git', 'checkout', 'HEAD', '--', file] : ['rm', '-f', '--', `${session}/${file}`]
+  const failure = await runGit($, session, argv)
+  return failure === null ? null : `\`${argv.join(' ')}\` falhou em ${session} (${failure}); rode esse comando à mão lá (a cópia de S já está Concluída, a trava continua fechada).`
+}
+
+/**
+ * Retomada do complete: a cópia desta sessão não está em Fazendo, mas há uma
+ * worktree com a demanda Concluída por esta máquina (envio que falhou antes).
+ * Termina o envio sem nova aprovação: a Concluída já foi aprovada.
+ */
+async function resumeComplete ($: EngineInterface, ctx: Ctx, id: string, pr: string): Promise<Answer | null> {
+  const fs = fsFromMod($)
+  const here = await ctx.store.read(id).catch(() => null)
+  if (here !== null && here.state === 'doing') return null
+  const me = await ctx.identity()
+  for (const w of await worktreeList($, ctx.root)) {
+    if (w.branch === null) continue
+    const copy = await createStorage({ root: w.path, fs }).read(id).catch(() => null)
+    if (copy === null || copy.state !== 'done' || copy.branch !== w.branch) continue
+    if (copy.history.at(-1)?.machine !== me.machine) continue
+    const session = here !== null && w.path !== ctx.root && ['doing', 'done'].includes(here.state) ? ctx.root : null
+    return finishComplete($, copy, w.path, session, copy.pr ?? pr, true)
+  }
+  return null
 }
 
 /** Arquivos do último commit além do da demanda (lista em texto), ou null se só ele. */

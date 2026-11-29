@@ -70,6 +70,10 @@ type Options = {
   commitFiles?: string[]
   /** Qual comando git do complete falha (add, commit ou push). */
   gitFails?: 'add' | 'commit' | 'push'
+  /** Quantas vezes o comando de gitFails falha (padrão: sempre). */
+  gitFailsTimes?: number
+  /** Gravações dentro desta pasta falham (simula disco com problema numa cópia). */
+  failWritesUnder?: string
   /** Repositório no padrão bare + worktree (git common dir bare). */
   bare?: boolean
   /** Branch atual da raiz do repositório principal. */
@@ -150,6 +154,9 @@ function world (on: On, options: Options) {
   /** Índice do git simulado (arquivos staged) e arquivos do último commit. */
   const index = new Set<string>(options.staged ?? [])
   let lastCommit: string[] = []
+  /** Arquivos (caminho absoluto) sem mudança desde o último commit. */
+  const committed = new Set<string>()
+  let gitFailures = 0
   /** Pasta (cwd) de cada processo rodado, na mesma ordem de `runs`. */
   const runCwds: Array<string | undefined> = []
   const spawns: string[][] = []
@@ -163,7 +170,13 @@ function world (on: On, options: Options) {
   on('agent.list', () => ({ value: (options.agents ?? []).map(a => ({ ...a, description: 'agente', status: 'running' })) as never }))
 
   on('fs.read', async (_, e) => { failFs(); return { value: await fs.read(e.path) } })
-  on('fs.write', async (_, e) => { failFs(); await fs.write(e.path, e.text); return { value: undefined } })
+  on('fs.write', async (_, e) => {
+    failFs()
+    if (options.failWritesUnder && under(e.path, options.failWritesUnder)) throw new Error(`EIO: ${e.path}`)
+    await fs.write(e.path, e.text)
+    committed.delete(e.path)
+    return { value: undefined }
+  })
   const existsReal = async (path: string) => path === '/' || await fs.exists(path)
   on('fs.exists', async (_, e) => { failFs(); return { value: e.path in links || await existsReal(realOf(e.path)) } })
   on('fs.stat', async (_, e) => {
@@ -248,14 +261,21 @@ function world (on: On, options: Options) {
       return options.configChange === 'modified' ? { value: { ...fail('').value, exitCode: 1 } } : ok('')
     }
     if (argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? '')) {
-      if (options.gitFails === argv[1]) return fail(`error: ${argv[1]} recusado`)
+      if (options.gitFails === argv[1] && gitFailures < (options.gitFailsTimes ?? Infinity)) {
+        gitFailures++
+        return fail(`error: ${argv[1]} recusado`)
+      }
       if (argv[1] === 'add') argv.slice(2).filter(a => !a.startsWith('-')).forEach(f => index.add(f))
       if (argv[1] === 'commit') {
         const dd = argv.indexOf('--')
         lastCommit = argv.includes('--only') && dd >= 0 ? argv.slice(dd + 1) : [...index]
-        lastCommit.forEach(f => index.delete(f))
+        lastCommit.forEach(f => { index.delete(f); committed.add(`${dir}/${f}`) })
       }
       return ok('')
+    }
+    if (argv[0] === 'git' && argv[1] === 'status' && argv[2] === '--porcelain' && argv[3] === '--') {
+      const f = argv[4] ?? ''
+      return ok(committed.has(`${dir}/${f}`) || !fs.files.has(`${dir}/${f}`) ? '' : ` M ${f}\n`)
     }
     if (line === 'git show --name-only --format= HEAD') return ok((options.commitFiles ?? lastCommit).join('\n') + '\n')
     return fail(`comando não simulado: ${line}`)
