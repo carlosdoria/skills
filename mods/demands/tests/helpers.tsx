@@ -61,6 +61,10 @@ type Options = {
   links?: Record<string, string>
   /** demands/config.json com mudança fora do HEAD: alterado ou não rastreado. */
   configChange?: 'modified' | 'untracked'
+  /** Arquivos já staged na worktree antes do complete (o commit não deve levá-los). */
+  staged?: string[]
+  /** Força a lista de arquivos que `git show --name-only HEAD` devolve. */
+  commitFiles?: string[]
   /** Qual comando git do complete falha (add, commit ou push). */
   gitFails?: 'add' | 'commit' | 'push'
   /** Repositório no padrão bare + worktree (git common dir bare). */
@@ -140,6 +144,9 @@ function world (on: On, options: Options) {
   const awaitingAtAsk: Array<Record<string, string | null>> = []
   const notifications: Array<{ text: string, title?: string, key?: string }> = []
   const runs: string[][] = []
+  /** Índice do git simulado (arquivos staged) e arquivos do último commit. */
+  const index = new Set<string>(options.staged ?? [])
+  let lastCommit: string[] = []
   /** Pasta (cwd) de cada processo rodado, na mesma ordem de `runs`. */
   const runCwds: Array<string | undefined> = []
   const spawns: string[][] = []
@@ -238,8 +245,16 @@ function world (on: On, options: Options) {
       return options.configChange === 'modified' ? { value: { ...fail('').value, exitCode: 1 } } : ok('')
     }
     if (argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? '')) {
-      return options.gitFails === argv[1] ? fail(`error: ${argv[1]} recusado`) : ok('')
+      if (options.gitFails === argv[1]) return fail(`error: ${argv[1]} recusado`)
+      if (argv[1] === 'add') argv.slice(2).filter(a => !a.startsWith('-')).forEach(f => index.add(f))
+      if (argv[1] === 'commit') {
+        const dd = argv.indexOf('--')
+        lastCommit = argv.includes('--only') && dd >= 0 ? argv.slice(dd + 1) : [...index]
+        lastCommit.forEach(f => index.delete(f))
+      }
+      return ok('')
     }
+    if (line === 'git show --name-only --format= HEAD') return ok((options.commitFiles ?? lastCommit).join('\n') + '\n')
     return fail(`comando não simulado: ${line}`)
   })
 

@@ -262,7 +262,15 @@ async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<An
   const done = transition(await ctx.store.read(d.id), 'done', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), pr })
   await writeCopies($, done, [worktree])
   const file = `demands/${d.id}.md`
-  for (const argv of [['git', 'add', file], ['git', 'commit', '-m', `docs: demanda ${d.id} concluída`], ['git', 'push', '-u', 'origin', 'HEAD']]) {
+  // O commit leva só o arquivo da demanda (--only), mesmo com outras coisas staged em W.
+  const steps = [['git', 'add', file], ['git', 'commit', '--only', '-m', `docs: demanda ${d.id} concluída`, '--', file], ['git', 'push', '-u', 'origin', 'HEAD']]
+  for (const argv of steps) {
+    if (argv[1] === 'push') {
+      const extra = await committedExtra($, worktree, file)
+      if (extra !== null) {
+        return { isError: true, result: null, text: `${d.id}: o commit em ${worktree} levou outros arquivos (${extra}); não enviei. Peça ao usuário para conferir e enviar à mão.` }
+      }
+    }
     const failure = await runGit($, worktree, argv)
     if (failure !== null) {
       return {
@@ -285,6 +293,15 @@ async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<An
     }
   }
   return ok(`Concluída: ${d.id}, com o PR ${pr}. ${file} foi commitado e enviado na worktree ${worktree}.`, { ...summary(done), worktree })
+}
+
+/** Arquivos do último commit além do da demanda (lista em texto), ou null se só ele. */
+async function committedExtra ($: EngineInterface, worktree: string, file: string): Promise<string | null> {
+  const r = await git($, ['git', 'show', '--name-only', '--format=', 'HEAD'], worktree)
+  const files = r.stdout.split('\n').map(f => f.trim()).filter(Boolean)
+  if (r.exitCode !== 0) return 'não deu para conferir o commit'
+  const extra = files.filter(f => f !== file)
+  return extra.length || !files.includes(file) ? (extra.join(', ') || `${file} não está no commit`) : null
 }
 
 /** Roda um comando numa pasta; devolve o motivo da falha ou null. */

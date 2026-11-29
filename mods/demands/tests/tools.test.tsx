@@ -57,7 +57,7 @@ test('fluxo completo no modo padrão grava histórico e hash', async ($, on) => 
   const git = r.runs.map((argv, i) => [argv, r.runCwds[i]] as const).filter(([argv]) => argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? ''))
   expect(git).toEqual([
     [['git', 'add', `demands/${d.id}.md`], '/p-feat-csv'],
-    [['git', 'commit', '-m', `docs: demanda ${d.id} concluída`], '/p-feat-csv'],
+    [['git', 'commit', '--only', '-m', `docs: demanda ${d.id} concluída`, '--', `demands/${d.id}.md`], '/p-feat-csv'],
     [['git', 'push', '-u', 'origin', 'HEAD'], '/p-feat-csv']
   ])
   // Enquanto pergunta, `awaiting` tem a pergunta; depois volta a null.
@@ -386,7 +386,7 @@ test('complete commita e envia em W e devolve S ao HEAD (rastreado)', async ($, 
   const git = r.runs.map((argv, i) => [argv, r.runCwds[i]] as const).filter(([argv]) => argv[0] === 'git' && ['add', 'commit', 'push', 'checkout'].includes(argv[1] ?? ''))
   expect(git).toEqual([
     [['git', 'add', 'demands/D-K3F9X2.md'], W],
-    [['git', 'commit', '-m', 'docs: demanda D-K3F9X2 concluída'], W],
+    [['git', 'commit', '--only', '-m', 'docs: demanda D-K3F9X2 concluída', '--', 'demands/D-K3F9X2.md'], W],
     [['git', 'push', '-u', 'origin', 'HEAD'], W],
     [['git', 'checkout', 'HEAD', '--', 'demands/D-K3F9X2.md'], S]
   ])
@@ -445,4 +445,21 @@ test('listar traz o Prompt de execução das demandas com plano', async ($, on) 
   const byId = Object.fromEntries(res.result.demands.map((d: any) => [d.id, d]))
   expect(byId['D-K3F9X2'].executionPrompt).toBe(fullPlan().executionPrompt)
   expect(byId['D-CCCCC1'].executionPrompt).toBeUndefined()
+})
+
+test('achado 7: complete commita só o arquivo da demanda, mesmo com outros staged', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, staged: ['src/segredo.ts'], answers: ['Concluir'] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBeUndefined()
+  const commit = r.runs.find(argv => argv[0] === 'git' && argv[1] === 'commit')
+  expect(commit).toEqual(['git', 'commit', '--only', '-m', 'docs: demanda D-K3F9X2 concluída', '--', 'demands/D-K3F9X2.md'])
+  expect(r.runs.some(argv => argv.join(' ') === 'git show --name-only --format= HEAD')).toBe(true)
+})
+
+test('achado 7: commit com outros arquivos não é enviado', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, commitFiles: ['demands/D-K3F9X2.md', 'src/segredo.ts'], answers: ['Concluir'] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('src/segredo.ts')
+  expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(false)
 })
