@@ -78,7 +78,7 @@ jobs:
 
   plugins:
     name: plugins
-    # Valida manifesto, skills, agents e hooks dos dois plugins com a própria CLI do Claude Code.
+    # Valida manifesto, skills, agents e hooks do plugin e dos mods com a própria CLI do Claude Code.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,3 +91,5 @@ jobs:
         run: claude plugin validate .
       - name: Validar o mod prompt-rewriter
         run: claude plugin validate mods/prompt-rewriter
+      - name: Validar o mod demands
+        run: claude plugin validate mods/demands
