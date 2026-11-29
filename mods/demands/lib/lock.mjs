@@ -691,9 +691,8 @@ function homeOf (settings) {
  *   que gravam com `cwd` fora da área de trabalho (isInsideWorkArea) são negados
  * @returns {{ allow: true } | { deny: string }}
  */
-export function decideLock (e) {
-  if (!e.isEnabled) return { allow: true }
-  const ctx = {
+function contextOf (e) {
+  return {
     root: e.root,
     cwd: e.cwd ?? e.root,
     home: e.home ?? homeOf(e.settings),
@@ -702,6 +701,59 @@ export function decideLock (e) {
     workAreas: e.workAreas ?? [],
     protectedRoots: e.protectedRoots ?? []
   }
+}
+
+const MAX_PATHS = 200
+
+/**
+ * Caminhos literais que um comando que grava cita (palavras e alvos de
+ * redirecionamento), já resolvidos em cada pasta possível depois dos cd, para
+ * quem chama conferir onde eles caem seguindo links simbólicos. Comando só de
+ * leitura: nenhum.
+ * @returns {string[]}
+ */
+export function commandPaths (e) {
+  const command = typeof e.command === 'string' ? e.command : ''
+  if (command === '' || isReadOnly(command)) return []
+  const ctx = contextOf(e)
+  const bases = new Set([ctx.cwd])
+  const paths = new Set()
+  const collect = (text, depth) => {
+    if (depth > MAX_DEPTH) return
+    const { segments, inner } = parseShell(text)
+    for (const cmd of inner) collect(cmd, depth + 1)
+    for (const { words, redirs } of segments) {
+      if (followCd(words, bases, ctx) !== null) continue
+      const g = gitInfo(words, ctx.cwd, ctx.home)
+      const raws = isPlainGitRecord(g, ctx.home) ? redirs : [...words, ...redirs]
+      for (const raw of raws) {
+        for (const alt of expandBraces(raw) ?? []) {
+          const { text: lit } = wordPattern(alt, ctx.home)
+          if (hasMarker(lit)) continue
+          const eq = lit.indexOf('=')
+          for (const cand of eq > 0 ? [lit, lit.slice(eq + 1)] : [lit]) {
+            if (cand === '') continue
+            for (const base of bases) paths.add(resolvePath(base, cand))
+          }
+        }
+      }
+    }
+  }
+  collect(command, 0)
+  return [...paths].slice(0, MAX_PATHS)
+}
+
+/**
+ * Mensagem se um caminho (ex.: o destino real de um link) contém ou está
+ * dentro de algo protegido, ou null.
+ */
+export function pathVerdict (path, e) {
+  return containsProtected(resolvePath('/', path), contextOf(e))
+}
+
+export function decideLock (e) {
+  if (!e.isEnabled) return { allow: true }
+  const ctx = contextOf(e)
   // `hasActive` vem pronto quando quem chama decide a demanda ativa (worktree).
   const hasActive = !e.readOnly && (e.hasActive ?? activeDemand(e.demands ?? [], e.identity) !== null)
 

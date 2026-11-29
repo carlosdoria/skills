@@ -70,6 +70,8 @@ export const isInsideWorkArea: (path: string, e: { root: string, workAreas?: str
 export const resolvePath: (base: string, path: string) => string = lockMod.resolvePath
 export const expandHome: (path: string, home: string | null | undefined) => string = lockMod.expandHome
 export const decideLock: (e: LockInput) => { allow: true } | { deny: string } = lockMod.decideLock
+export const commandPaths: (e: LockInput) => string[] = lockMod.commandPaths
+export const pathVerdict: (path: string, e: LockInput) => string | null = lockMod.pathVerdict
 
 export const detectSensitive: (text: string, terms?: string[]) => Finding[] = sensitiveMod.detectSensitive
 export const parseTerms: (text: string) => string[] = sensitiveMod.parseTerms

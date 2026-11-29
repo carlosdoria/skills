@@ -1,7 +1,7 @@
 // A trava: em projetos com demands/config.json, nega edição e comandos que
 // gravam sem demanda em Fazendo desta máquina e pasta. Se falhar, nega.
 import type { EngineInterface, On } from 'claude-code'
-import { decideLock, detectSensitive, expandHome, parseTerms, resolvePath } from './lib'
+import { commandPaths, decideLock, detectSensitive, expandHome, parseTerms, pathVerdict, resolvePath } from './lib'
 import { localIdentity, projectStore, realOf, sessionWork } from './adapters'
 
 const PREFIX = 'demands: '
@@ -104,11 +104,18 @@ async function judge ($: EngineInterface, e: Input): Promise<string | null> {
     settings: `${home}/.claude/settings.json`,
     readOnly: await isPlanner($, e.agentId)
   }
+  const broken = errors.length ? ` Arquivos de demanda com erro (corrija à mão): ${errors.map(x => x.file).join(', ')}.` : ''
   for (const p of paths.length ? paths : [undefined]) {
     const decision = decideLock({ ...base, path: p })
-    if ('deny' in decision) {
-      const broken = errors.length ? ` Arquivos de demanda com erro (corrija à mão): ${errors.map(x => x.file).join(', ')}.` : ''
-      return decision.deny + broken
+    if ('deny' in decision) return decision.deny + broken
+  }
+  // Terminal: cada caminho citado é seguido até onde cai (links simbólicos).
+  for (const p of commandPaths(base)) {
+    const target = await realOf($, p)
+    if (target === null) return `não deu para saber onde ${p} cai (link simbólico?); a trava negou.`
+    if (target !== p) {
+      const message = pathVerdict(target, base)
+      if (message) return `${message} (${p} aponta para ${target})`
     }
   }
   return null

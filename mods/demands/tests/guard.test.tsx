@@ -234,3 +234,12 @@ test('sessão em W com outra branch continua fechada', async ($, on) => {
   await setup(on, { sessionRoot: W, cwd: W, toplevel: S, worktrees: { [W]: 'feat/outra' }, demands: [doingIn()] })
   expect((await edit($, `${W}/src/a.ts`)).deny).toContain('/demands-next')
 })
+
+test('achado 3: argumentos e redirecionamentos do terminal seguem links simbólicos', async ($, on) => {
+  await setup(on, { demands: [active()], links: { '/p/cfg.json': '/p/demands/config.json', '/p/conf': '/p/.claude', '/p/d': '/p/demands' } })
+  expect((await bash($, 'printf "{}" > cfg.json')).deny).toContain('só é editado por você')
+  expect((await bash($, 'cp x d/D-K3F9X2.md')).deny).toContain('ferramentas do plugin')
+  expect((await bash($, 'rm -rf conf')).deny).toContain('settings')
+  expect(await bash($, 'touch src/a.ts')).not.toHaveProperty('deny')
+  expect(await bash($, 'prettier --write .')).not.toHaveProperty('deny')
+})
