@@ -431,18 +431,20 @@ export function containsProtected (path, ctx) {
  * Mensagem para uma palavra do comando que aponta para algo protegido, ou
  * que a trava não consegue avaliar (expansão desconhecida), ou null.
  * @param {(path: string, ctx: object) => string | null} judge protectedPath ou containsProtected
+ * @param {boolean} opaqueDenies se uma expansão desconhecida nega (operando de
+ *   comando que grava em caminho, alvo de redirecionamento) ou passa
  */
-function wordProtected (raw, bases, ctx, judge = protectedPath) {
+function wordProtected (raw, bases, ctx, judge = protectedPath, opaqueDenies = true) {
   const alternatives = expandBraces(raw)
-  if (alternatives === null) return MESSAGES.opaque
+  if (alternatives === null) return opaqueDenies ? MESSAGES.opaque : null
   for (const alt of alternatives) {
-    const message = alternativeProtected(alt, bases, ctx, judge, alternatives.length > 1)
+    const message = alternativeProtected(alt, bases, ctx, judge, alternatives.length > 1, opaqueDenies)
     if (message) return message
   }
   return null
 }
 
-function alternativeProtected (raw, bases, ctx, judge, fromBraces) {
+function alternativeProtected (raw, bases, ctx, judge, fromBraces, opaqueDenies) {
   const { text, opaque } = wordPattern(raw, ctx.home)
   const candidates = [text]
   const eq = text.indexOf('=')
@@ -461,15 +463,42 @@ function alternativeProtected (raw, bases, ctx, judge, fromBraces) {
       const tail = candidate.replace(/^\u0001+/, '').replace(/^\/+/, '')
       const starts = [...bases, ...demandRoots(ctx), ctx.home, ctx.pluginDir, '/'].filter(Boolean)
       if (tail !== '' && starts.some(start => patternHits(resolvePath(start, tail), ctx))) return MESSAGES.demandsViaPluginOnly
-      return MESSAGES.opaque
+      if (opaqueDenies) return MESSAGES.opaque
+      continue
     }
     for (const base of bases) {
       if (patternHits(resolvePath(base, candidate), ctx)) return MESSAGES.demandsViaPluginOnly
     }
     // Curinga sozinho é avaliado pelo padrão; variável e substituição, não dá.
-    if (hasWild(candidate)) return MESSAGES.opaque
+    if (hasWild(candidate) && opaqueDenies) return MESSAGES.opaque
   }
   return null
+}
+
+// Comandos cujos operandos são caminhos que eles gravam, movem ou apagam.
+const WRITE_COMMANDS = new Set(['rm', 'mv', 'cp', 'ln', 'chmod', 'chown', 'chgrp', 'tee', 'truncate', 'dd', 'touch', 'mkdir', 'rmdir', 'unlink', 'shred', 'install', 'rsync', 'git'])
+// Prefixos que só rodam o comando seguinte.
+const WRAPPERS = new Set(['env', 'sudo', 'command', 'nice', 'nohup', 'time', 'exec', 'xargs', 'builtin'])
+
+/**
+ * Se o segmento roda um comando que grava nos caminhos dos operandos: rm, mv,
+ * cp, ln, chmod, tee, dd, touch...; sed e perl só com -i; git só nos
+ * subcomandos que reescrevem a árvore. Nesses, expansão desconhecida nega.
+ */
+function writesToPaths (words, home) {
+  let k = commandStart(words, home)
+  while (k < words.length && WRAPPERS.has(baseOf(literal(words[k], home)))) {
+    k++
+    while (k < words.length && /^-|^[A-Za-z_][A-Za-z0-9_]*=/.test(literal(words[k], home))) k++
+  }
+  const name = baseOf(literal(words[k] ?? '', home))
+  const rest = words.slice(k + 1).map(w => literal(w, home))
+  if (name === 'sed' || name === 'perl') return rest.some(w => /^-[a-zA-Z]*i/.test(w) || w.startsWith('--in-place'))
+  if (name === 'git') {
+    const g = gitInfo(words.slice(k), '/', home)
+    return g !== null && (GIT_REWRITES.has(g.sub) || GIT_HISTORY.has(g.sub))
+  }
+  return WRITE_COMMANDS.has(name)
 }
 
 /** Pula atribuições de variável no começo do segmento (A=1 B=2 cmd). */
@@ -683,8 +712,9 @@ function analyzeCommand (command, ctx, bases = new Set([ctx.cwd]), depth = 0) {
     }
     if (isPlainGitRecord(g, ctx.home)) continue
     const wordBases = g && !g.unknownBase ? [...new Set([...list, ...list.map(b => gitInfo(words, b, ctx.home).base)])] : list
+    const writes = writesToPaths(words, ctx.home)
     for (const raw of words) {
-      const message = wordProtected(raw, wordBases, ctx)
+      const message = wordProtected(raw, wordBases, ctx, protectedPath, writes)
       if (message) return message
       // Texto entre aspas com cara de comando (sh -c "...", --receive-pack='...').
       // O corpo de um heredoc com aspas é texto, não comando.
