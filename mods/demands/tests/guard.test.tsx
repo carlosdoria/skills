@@ -243,3 +243,14 @@ test('achado 3: argumentos e redirecionamentos do terminal seguem links simbóli
   expect(await bash($, 'touch src/a.ts')).not.toHaveProperty('deny')
   expect(await bash($, 'prettier --write .')).not.toHaveProperty('deny')
 })
+
+test('achado 15: cd dentro do comando passa pela guarda do mod', async ($, on) => {
+  // A pasta da sessão é /p; o cd acontece dentro da própria chamada.
+  await setup(on, { demands: [active()], files: { '/p/src/.keep': '' } })
+  expect((await bash($, 'cd src && rm -rf ../demands')).deny).toContain('ferramentas do plugin')
+  expect((await bash($, 'cd .claude && printf "{}" > settings.local.json')).deny).toContain('settings')
+  expect((await bash($, 'cd /tmp && touch x')).deny).toContain('fora da pasta do projeto')
+  expect((await bash($, '(cd /tmp); rm -rf demands')).deny).toContain('ferramentas do plugin')
+  expect((await bash($, 'cd "$X" && touch y')).deny).toContain('não consegue saber')
+  expect(await bash($, 'cd src && touch x')).not.toHaveProperty('deny')
+})

@@ -195,7 +195,9 @@ function world (on: On, options: Options) {
     return { value: names.map((name: string) => ({ name, kind: 'file' as const, size: 0, mtimeMs: 0, isLink: false })) }
   })
 
-  on('process.run', (_, e) => {
+  on('process.run', (_, e) => simulate(e))
+  /** O simulador dos processos (git, hostname, open, rm); o teste também chama direto. */
+  function simulate (e: { argv: readonly string[], init?: { cwd?: string } }) {
     const argv = [...e.argv]
     runs.push(argv)
     runCwds.push(e.init?.cwd)
@@ -282,7 +284,7 @@ function world (on: On, options: Options) {
     }
     if (line === 'git show --name-only --format= HEAD') return ok((options.commitFiles ?? lastCommit).join('\n') + '\n')
     return fail(`comando não simulado: ${line}`)
-  })
+  }
 
   on('process.spawn', (async function * (_: unknown, e: { argv: readonly string[] }) {
     spawns.push([...e.argv])
@@ -333,6 +335,12 @@ function world (on: On, options: Options) {
     async demand (id: string) { return store.read(id) },
     /** Lê a demanda gravada em outra raiz (ex.: a worktree). */
     async demandAt (at: string, id: string) { return createStorage({ root: at, fs }).read(id) },
+    /** Roda um comando no simulador, como o engine faria para $.process.run. */
+    run (argv: string[], cwd: string) { return simulate({ argv, init: { cwd } }).value },
+    /** Índice do git simulado: o que está staged agora. */
+    staged () { return [...index] },
+    /** Arquivos que entraram no último commit simulado. */
+    lastCommitFiles () { return [...lastCommit] },
     exists (rel: string) { return fs.files.has(`${root}/${rel}`) }
   }
   return self

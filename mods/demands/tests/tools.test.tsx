@@ -454,6 +454,23 @@ test('achado 7: complete commita só o arquivo da demanda, mesmo com outros stag
   const commit = r.runs.find(argv => argv[0] === 'git' && argv[1] === 'commit')
   expect(commit).toEqual(['git', 'commit', '--only', '-m', 'docs: demanda D-K3F9X2 concluída', '--', 'demands/D-K3F9X2.md'])
   expect(r.runs.some(argv => argv.join(' ') === 'git show --name-only --format= HEAD')).toBe(true)
+  // Achado 15 (parte do índice): o commit levou só a demanda; o resto continua staged.
+  expect(r.lastCommitFiles()).toEqual(['demands/D-K3F9X2.md'])
+  expect(r.staged()).toEqual(['src/segredo.ts'])
+})
+
+test('achado 15: o índice simulado leva tudo que está staged num commit sem --only', async ($, on) => {
+  // Prova que o modelo do índice pegaria o erro do achado 7 se o --only sumisse.
+  const r = await setup(on, { ...AT_S, staged: ['src/segredo.ts'] })
+  r.run(['git', 'add', 'demands/D-K3F9X2.md'], W)
+  r.run(['git', 'commit', '-m', 'x'], W)
+  expect(r.lastCommitFiles().sort()).toEqual(['demands/D-K3F9X2.md', 'src/segredo.ts'])
+  expect(r.run(['git', 'show', '--name-only', '--format=', 'HEAD'], W).stdout).toContain('src/segredo.ts')
+  // E com --only, só o caminho pedido:
+  r.run(['git', 'add', 'src/outro.ts'], W)
+  r.run(['git', 'commit', '--only', '-m', 'y', '--', 'demands/D-K3F9X2.md'], W)
+  expect(r.lastCommitFiles()).toEqual(['demands/D-K3F9X2.md'])
+  expect(r.staged()).toEqual(['src/outro.ts'])
 })
 
 test('achado 7: commit com outros arquivos não é enviado', async ($, on) => {
