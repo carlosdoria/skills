@@ -238,16 +238,44 @@ async function executeChecks ($: EngineInterface, ctx: Ctx, id: string, branch: 
   const identity = await ctx.identity()
   if (d.state === 'todo') check(checkTransition(d, 'doing', { identity, demands: (await ctx.store.list()).demands }))
   else check(checkTransition(d, 'todo', { identity }))
+  const prompt = readPlan(d)?.executionPrompt ?? ''
+  // Retomada: a demanda pausada guarda a branch; a worktree dela é reaproveitada.
+  if (d.state === 'todo' && d.branch) {
+    if (branch !== '' && branch !== d.branch) refuse(`${d.id} já tem a branch ${d.branch}; retome nela (a worktree e a branch ficaram da execução anterior)`)
+    const worktree = await resumeWorktree($, ctx, d)
+    await refuseIfConfigChanged($, [worktree])
+    return { d, worktree, prompt, resume: true }
+  }
   const worktree = await prepareWorktree($, ctx, branch)
-  return { d, worktree, prompt: readPlan(d)?.executionPrompt ?? '' }
+  return { d, worktree, prompt, resume: false }
+}
+
+/** Worktree da branch da demanda pausada, se for mesmo dela: na branch e com a cópia pausada. */
+async function resumeWorktree ($: EngineInterface, ctx: Ctx, d: Demand): Promise<string> {
+  const branch = d.branch as string
+  const worktree: string = (await worktreeOf($, ctx.root, branch)) ??
+    refuse(`a branch ${branch} da ${d.id} não tem worktree; recrie com git worktree add <pasta> ${branch} ou peça ao usuário`)
+  await refuseIfNotOnBranch($, worktree, branch)
+  const copy = await createStorage({ root: worktree, fs: fsFromMod($) }).read(d.id).catch(() => null)
+  if (copy === null || copy.state !== 'todo' || copy.branch !== branch) {
+    refuse(`a worktree ${worktree} não tem a ${d.id} pausada na branch ${branch}; não retomo nela`)
+  }
+  return worktree
+}
+
+/** Retoma a demanda pausada na worktree que já existe: Fazendo nas duas cópias. */
+async function resumeWork ($: EngineInterface, ctx: Ctx, todo: Demand, worktree: string): Promise<Answer> {
+  const doing = transition(todo, 'doing', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx) })
+  await writeCopies($, doing, [ctx.root, worktree])
+  return started(doing, worktree)
 }
 
 /** Depois da aprovação: nada que importa pode ter mudado durante o diálogo. */
-async function recheckExecute ($: EngineInterface, ctx: Ctx, before: { d: Demand, worktree: string, prompt: string }, branch: string) {
+async function recheckExecute ($: EngineInterface, ctx: Ctx, before: { d: Demand, worktree: string, prompt: string, resume: boolean }, branch: string) {
   const after = await executeChecks($, ctx, before.d.id, branch)
   if (after.d.state !== before.d.state) refuse(`${before.d.id} mudou de estado durante a aprovação; peça de novo`)
   if (after.prompt !== before.prompt) refuse(`o prompt mudou durante a aprovação de ${before.d.id}; aprove de novo`)
-  if (after.worktree !== before.worktree) refuse(`a worktree mudou durante a aprovação de ${before.d.id}; peça de novo`)
+  if (after.worktree !== before.worktree || after.resume !== before.resume) refuse(`a worktree mudou durante a aprovação de ${before.d.id}; peça de novo`)
   return after.d
 }
 
@@ -258,6 +286,12 @@ async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Ans
   const { d, worktree } = before
   const identity = await ctx.identity()
   const approval = { store: ctx.store, demand: d, autoApprove: ctx.autoApprove }
+
+  if (d.state === 'todo' && before.resume) {
+    const answer = await requestApproval($, approval, `Executar a ${d.id} agora? Vou retomar na worktree ${worktree} (branch ${d.branch}).`, ['Executar', 'Agora não'])
+    if (answer !== 'Executar') return noApproval(d.id)
+    return resumeWork($, ctx, await recheckExecute($, ctx, before, branch), worktree)
+  }
 
   if (d.state === 'todo') {
     const answer = await requestApproval($, approval, `Executar a ${d.id} agora? Vou criar a worktree ${worktree} na branch ${branch}.`, ['Executar', 'Agora não'])
@@ -502,7 +536,7 @@ export const TOOLS = [
   },
   {
     name: 'execute',
-    description: 'Pede aprovação do plano e da execução, guarda o hash do prompt aprovado, move para To-do e Fazendo e cria a worktree da branch, irmã da pasta da sessão. Chamado pela etapa 2 do Prompt de execução, com a branch de Delivery.',
+    description: 'Pede aprovação do plano e da execução, guarda o hash do prompt aprovado, move para To-do e Fazendo e cria a worktree da branch, irmã da pasta da sessão; numa demanda pausada, retoma na worktree e na branch que ela já tem. Chamado pela etapa 2 do Prompt de execução, com a branch de Delivery.',
     inputSchema: { type: 'object', properties: { id: ID, branch: TEXT('Branch da entrega (Delivery do prompt aprovado); não pode ser a branch padrão.') }, required: ['id', 'branch'] }
   },
   {

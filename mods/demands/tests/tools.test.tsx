@@ -558,6 +558,47 @@ test('achado 10: falha ao gravar a cópia de W não deixa S em Fazendo', async (
   expect((await edits($, `${S}/src/a.ts`)).deny).toContain('/demands-next')
 })
 
+test('achado 11: pause e execute retomam na worktree preservada', async ($, on) => {
+  const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], answers: ['Executar', 'Pausar', 'Executar'] })
+  await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  await call($, 'pause', { id: 'D-K3F9X2' })
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('todo')
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(res.isError).toBeUndefined()
+  expect(r.questions[2]?.question).toBe(`Executar a D-K3F9X2 agora? Vou retomar na worktree ${W} (branch feat/csv).`)
+  expect(worktreeRuns(r)).toHaveLength(1)
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing')
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('doing')
+  expect(res.result.worktree).toBe(W)
+})
+
+test('achado 11: retomar com outra branch é recusado', async ($, on) => {
+  const paused = demandIn('todo', { branch: 'feat/csv' })
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [paused], demandsAt: { [W]: [paused] }, answers: [] })
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/outra' })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('já tem a branch feat/csv')
+  expect(r.questions).toHaveLength(0)
+})
+
+test('achado 11: não retoma numa worktree que não tem a demanda pausada', async ($, on) => {
+  const paused = demandIn('todo', { branch: 'feat/csv' })
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [paused], answers: [] })
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('não tem a D-K3F9X2 pausada')
+  expect((await r.demand('D-K3F9X2')).state).toBe('todo')
+})
+
+test('achado 11: branch registrada sem worktree é recusada', async ($, on) => {
+  const paused = demandIn('todo', { branch: 'feat/csv' })
+  const r = await setup(on, { ...AT_S, branches: ['feat/csv'], demands: [paused], answers: [] })
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('não tem worktree')
+  expect(worktreeRuns(r)).toHaveLength(0)
+})
+
 test('achado 12: complete em S recusa config alterado em W', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, configChangeAt: { [W]: 'modified' }, answers: [] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
