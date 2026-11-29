@@ -244,6 +244,14 @@ test('achado 3: argumentos e redirecionamentos do terminal seguem links simbóli
   expect(await bash($, 'prettier --write .')).not.toHaveProperty('deny')
 })
 
+test('N3: curinga atrás de link simbólico segue o destino real', async ($, on) => {
+  await setup(on, { demands: [active()], links: { '/p/lnk': '/p/demands', '/p/conf': '/p/.claude' }, files: { '/p/build/a.o': '' } })
+  expect((await bash($, 'rm -rf lnk/*')).deny).toContain('ferramentas do plugin')
+  expect((await bash($, 'rm -rf conf/*')).deny).toContain('settings')
+  expect((await bash($, 'cp x lnk/D-*.md')).deny).toContain('ferramentas do plugin')
+  expect(await bash($, 'rm -rf build/*')).not.toHaveProperty('deny')
+})
+
 test('achado 15: cd dentro do comando passa pela guarda do mod', async ($, on) => {
   // A pasta da sessão é /p; o cd acontece dentro da própria chamada.
   await setup(on, { demands: [active()], files: { '/p/src/.keep': '' } })

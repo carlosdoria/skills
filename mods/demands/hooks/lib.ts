@@ -72,6 +72,8 @@ export const expandHome: (path: string, home: string | null | undefined) => stri
 export const decideLock: (e: LockInput) => { allow: true } | { deny: string } = lockMod.decideLock
 export const commandPaths: (e: LockInput) => string[] = lockMod.commandPaths
 export const pathVerdict: (path: string, e: LockInput) => string | null = lockMod.pathVerdict
+export const commandGlobs: (e: LockInput) => { dir: string, rest: string }[] = lockMod.commandGlobs
+export const globVerdict: (dir: string, rest: string, e: LockInput) => string | null = lockMod.globVerdict
 
 export const detectSensitive: (text: string, terms?: string[]) => Finding[] = sensitiveMod.detectSensitive
 export const parseTerms: (text: string) => string[] = sensitiveMod.parseTerms

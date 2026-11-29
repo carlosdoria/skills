@@ -1,7 +1,7 @@
 // A trava: em projetos com demands/config.json, nega edição e comandos que
 // gravam sem demanda em Fazendo desta máquina e pasta. Se falhar, nega.
 import type { EngineInterface, On } from 'claude-code'
-import { commandPaths, decideLock, detectSensitive, expandHome, parseTerms, pathVerdict, resolvePath } from './lib'
+import { commandGlobs, commandPaths, decideLock, detectSensitive, expandHome, globVerdict, parseTerms, pathVerdict, resolvePath } from './lib'
 import { localIdentity, projectStore, realOf, sessionWork } from './adapters'
 
 const PREFIX = 'demands: '
@@ -116,6 +116,15 @@ async function judge ($: EngineInterface, e: Input): Promise<string | null> {
     if (target !== p) {
       const message = pathVerdict(target, base)
       if (message) return `${message} (${p} aponta para ${target})`
+    }
+  }
+  // Curinga: a pasta literal antes dele é seguida até o destino real, e o padrão é testado lá.
+  for (const g of commandGlobs(base)) {
+    const target = await realOf($, g.dir)
+    if (target === null) return `não deu para saber onde ${g.dir} cai (link simbólico?); a trava negou.`
+    if (target !== g.dir) {
+      const message = globVerdict(target, g.rest, base)
+      if (message) return `${message} (${g.dir} aponta para ${target})`
     }
   }
   return null

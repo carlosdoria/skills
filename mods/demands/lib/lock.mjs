@@ -773,11 +773,26 @@ const MAX_PATHS = 200
  * @returns {string[]}
  */
 export function commandPaths (e) {
+  return collectCommandWords(e).paths
+}
+
+/**
+ * Palavras com curinga (*, ?, [...]) de um comando que grava, sem variável: a
+ * pasta literal antes do primeiro curinga (absoluta) e o resto do padrão, para
+ * quem chama seguir a pasta até o destino real (links) e testar o padrão lá.
+ * @returns {{ dir: string, rest: string }[]}
+ */
+export function commandGlobs (e) {
+  return collectCommandWords(e).globs
+}
+
+function collectCommandWords (e) {
   const command = typeof e.command === 'string' ? e.command : ''
-  if (command === '' || isReadOnly(command)) return []
+  if (command === '' || isReadOnly(command)) return { paths: [], globs: [] }
   const ctx = contextOf(e)
   const bases = new Set([ctx.cwd])
   const paths = new Set()
+  const globs = new Map()
   const collect = (text, depth) => {
     if (depth > MAX_DEPTH) return
     const { segments, inner } = parseShell(text)
@@ -789,19 +804,42 @@ export function commandPaths (e) {
       for (const raw of raws) {
         for (const alt of expandBraces(raw) ?? []) {
           const { text: lit } = wordPattern(alt, ctx.home)
-          if (hasMarker(lit)) continue
           const eq = lit.indexOf('=')
           for (const cand of eq > 0 ? [lit, lit.slice(eq + 1)] : [lit]) {
             // Texto com quebra de linha ou parte longa demais não é caminho (ex.: corpo do PR).
             if (cand === '' || cand.includes('\n') || cand.split('/').some(part => part.length > 255)) continue
-            for (const base of bases) paths.add(resolvePath(base, cand))
+            if (hasWild(cand)) continue // variável: a análise do comando já decidiu
+            for (const base of bases) {
+              const full = resolvePath(base, cand)
+              if (!hasMarker(full)) { paths.add(full); continue }
+              const first = full.search(/[\u0002\u0003]/)
+              const cut = full.lastIndexOf('/', first)
+              const dir = full.slice(0, cut) || '/'
+              const rest = full.slice(cut + 1)
+              globs.set(`${dir}\u0000${rest}`, { dir, rest })
+            }
           }
         }
       }
     }
   }
   collect(command, 0)
-  return [...paths].slice(0, MAX_PATHS)
+  return { paths: [...paths].slice(0, MAX_PATHS), globs: [...globs.values()].slice(0, MAX_PATHS) }
+}
+
+/**
+ * Mensagem se o padrão `rest`, aplicado na pasta `dir` (ex.: o destino real de
+ * um link), pode cair em algo protegido, ou null.
+ */
+export function globVerdict (dir, rest, e) {
+  const ctx = contextOf(e)
+  const full = resolvePath(resolvePath('/', dir), rest)
+  const re = markerRegex(full)
+  const sample = baseOf(full).replace(/[\u0001-\u0003]/g, 'x') || 'x'
+  const hits = dirs => dirs.some(d => [d, `${d}/${sample}`, `${d}/config.json`, `${d}/settings.json`, `${d}/settings.local.json`].some(p => re.test(p)))
+  if (hits(demandRoots(ctx).map(root => resolvePath(root, 'demands')))) return MESSAGES.demandsViaPluginOnly
+  const others = [...(ctx.pluginDir ? [resolvePath('/', ctx.pluginDir)] : []), ...[...demandRoots(ctx), ctx.home].filter(Boolean).map(base => resolvePath(base, '.claude'))]
+  return hits(others) ? MESSAGES.plugin : null
 }
 
 /**
