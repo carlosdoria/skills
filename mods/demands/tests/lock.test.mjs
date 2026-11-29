@@ -173,6 +173,25 @@ shellCases.push(
   ['achado 6: rm de outra pasta de .claude passa', withActive('rm -rf .claude/agents'), true]
 )
 
+// Rodada dos médios: git que reescreve a árvore pela história fica com o usuário.
+const H = MESSAGES.gitHistory
+shellCases.push(
+  ['git merge com demanda', withActive('git merge main'), H],
+  ['git rebase com demanda', withActive('git rebase main'), H],
+  ['git pull com demanda', withActive('git pull'), H],
+  ['git pull --rebase com demanda', withActive('git pull --rebase origin main'), H],
+  ['git am com demanda', withActive('git am x.patch'), H],
+  ['git cherry-pick com demanda', withActive('git cherry-pick abc123'), H],
+  ['git revert com demanda', withActive('git revert abc123'), H],
+  ['git -C . merge com demanda', withActive('git -C . merge main'), H],
+  ['git merge numa substituição', withActive('touch x; echo $(git merge main)'), H],
+  ['git stash pop com demanda', withActive('git stash pop'), D],
+  ['git stash apply com demanda', withActive('git stash apply'), D],
+  ['git merge sem demanda', { tool: 'Bash', command: 'git merge main' }, H],
+  ['git fetch passa', withActive('git fetch origin'), true],
+  ['git merge-base passa', withActive('git merge-base main HEAD'), true]
+)
+
 for (const [name, input, expected] of shellCases) {
   test(`terminal: ${name}`, () => assert.deepEqual(decideLock({ ...DEFAULTS, ...input }), expected === true ? { allow: true } : { deny: expected }))
 }

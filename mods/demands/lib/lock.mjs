@@ -16,6 +16,7 @@ export const MESSAGES = Object.freeze({
   plugin: 'A pasta do plugin de demandas e os arquivos .claude/settings*.json (do projeto e do usuário) não podem ser alterados pelo agente em projetos com demandas.',
   commitWithoutDemand: `Sem demanda em Fazendo nesta pasta, commit e push ficam bloqueados: crie ou inicie uma demanda: ${NEXT}.`,
   outsideProject: 'O terminal está fora da pasta do projeto: volte para ela (cd) antes de rodar comandos que gravam.',
+  gitHistory: 'git merge, rebase, pull, am, cherry-pick e revert reescrevem a árvore (inclusive demands/): rode você, no terminal.',
   opaque: 'A trava não consegue saber o que este comando atinge (variável, substituição, sequência de chaves ou cd para destino desconhecido): reescreva com caminhos literais.'
 })
 
@@ -512,9 +513,13 @@ function operands (args, withValue, home) {
 // Subcomandos que reescrevem ou apagam arquivos da árvore de trabalho.
 const GIT_REWRITES = new Set(['stash', 'checkout', 'restore', 'switch', 'clean', 'reset', 'rm', 'mv', 'read-tree', 'checkout-index', 'apply'])
 
+// Subcomandos que reescrevem a árvore pela história (inclusive demands/).
+const GIT_HISTORY = new Set(['merge', 'rebase', 'pull', 'am', 'cherry-pick', 'revert'])
+
 /** Mensagem se o comando git pode desfazer ou apagar algo protegido, ou null. */
 function gitHitsProtected (g, ctx) {
   if (g.alias) return MESSAGES.demandsViaPluginOnly // subcomando desconhecido
+  if (GIT_HISTORY.has(g.sub)) return MESSAGES.gitHistory
   if (!GIT_REWRITES.has(g.sub)) return null
   if (g.unknownBase) return MESSAGES.demandsViaPluginOnly
   const home = ctx.home
