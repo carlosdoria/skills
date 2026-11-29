@@ -97,15 +97,40 @@ const WILD = '\u0001' // expansão ($VAR, $(...), crase): qualquer texto
 const STAR = '\u0002' // curinga *
 const QMARK = '\u0003' // curinga ? ou [...]
 
-/** Índice logo depois do ")" que fecha o "(" em `start`. */
+const HEREDOC_START = /^<<(-?)[ \t]*(['"]?)([A-Za-z0-9_.-]+)\2/
+
+/**
+ * Índice logo depois do ")" que fecha o "(" em `start`. O corpo de um heredoc
+ * (<<TAG, <<'TAG', <<"TAG", <<-TAG) é pulado até a linha que o fecha: aspas e
+ * parênteses dentro dele são texto e não contam.
+ */
 function balancedEnd (s, start) {
   let depth = 0
   let quote = null
+  const pending = []
   for (let j = start; j < s.length; j++) {
     const c = s[j]
     if (quote) {
       if (c === '\\' && quote === '"') j++
       else if (c === quote) quote = null
+      continue
+    }
+    if (c === '<' && s[j + 1] === '<' && s[j + 2] !== '<') {
+      const m = HEREDOC_START.exec(s.slice(j))
+      if (m) { pending.push({ tag: m[3], dash: m[1] === '-' }); j += m[0].length - 1; continue }
+    }
+    if (c === '\n' && pending.length) {
+      // pula cada corpo pendente até a linha da sua TAG
+      let k = j + 1
+      for (const doc of pending.splice(0)) {
+        while (k < s.length) {
+          const nl = s.indexOf('\n', k)
+          const line = s.slice(k, nl < 0 ? s.length : nl)
+          k = nl < 0 ? s.length : nl + 1
+          if ((doc.dash ? line.replace(/^\t+/, '') : line) === doc.tag) break
+        }
+      }
+      j = k - 1
       continue
     }
     if (c === "'" || c === '"') quote = c
@@ -737,7 +762,8 @@ export function commandPaths (e) {
           if (hasMarker(lit)) continue
           const eq = lit.indexOf('=')
           for (const cand of eq > 0 ? [lit, lit.slice(eq + 1)] : [lit]) {
-            if (cand === '') continue
+            // Texto com quebra de linha ou parte longa demais não é caminho (ex.: corpo do PR).
+            if (cand === '' || cand.includes('\n') || cand.split('/').some(part => part.length > 255)) continue
             for (const base of bases) paths.add(resolvePath(base, cand))
           }
         }

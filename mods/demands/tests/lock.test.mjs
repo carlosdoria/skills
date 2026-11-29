@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { decideLock, isInsideWorkArea, resolvePath, MESSAGES } from '../lib/lock.mjs'
+import { commandPaths, decideLock, isInsideWorkArea, resolvePath, MESSAGES } from '../lib/lock.mjs'
 import { demandIn, ME } from './helpers.mjs'
 
 const IDENTITY = { ...ME, folder: '/p' }
@@ -191,6 +191,36 @@ shellCases.push(
   ['git fetch passa', withActive('git fetch origin'), true],
   ['git merge-base passa', withActive('git merge-base main HEAD'), true]
 )
+
+// Regressão de cc1c7b5: corpo de heredoc com aspas, apóstrofo ou ")" no PR e no commit.
+const heredoc = body => `"$(cat <<'EOF'\n${body}\nEOF\n)"`
+const BODIES = [
+  ['apóstrofo', "It's done."],
+  ['aspas ímpares', 'Use a opção "--force'],
+  ['parêntese de lista', '1) rodar testes\n2) abrir o PR'],
+  ['parêntese sozinho na linha', 'antes\n)\ndepois']
+]
+for (const [name, body] of BODIES) {
+  shellCases.push(
+    [`heredoc no PR com ${name} passa`, withActive(`gh pr create --title x --body ${heredoc(body)}`), true],
+    [`heredoc no commit com ${name} passa`, withActive(`git commit -m ${heredoc(body)}`), true],
+    [`heredoc no commit com -C e ${name} passa`, withActive(`git -C /p commit -m ${heredoc(body)}`), true]
+  )
+}
+shellCases.push(
+  ['heredoc com aspas duplas na tag passa', withActive('gh pr create --body "$(cat <<"EOF"\nIt\'s done.\nEOF\n)"'), true],
+  ['heredoc com <<- passa', withActive('gh pr create --body "$(cat <<-\'EOF\'\n\tIt\'s done.\n\tEOF\n)"'), true],
+  ['heredoc seguido de redirecionamento para o config é negado', withActive(`gh pr create --body ${heredoc("It's done.")} > demands/config.json`), MESSAGES.configUserOnly],
+  ['heredoc no commit seguido de redirecionamento é negado', withActive(`git commit -m ${heredoc('1) x')} > demands/D-K3F9X2.md`), D]
+)
+
+test('commandPaths ignora palavras com quebra de linha ou componente longo demais', () => {
+  const long = 'x'.repeat(300)
+  const paths = commandPaths({ ...DEFAULTS, tool: 'Bash', command: `gh pr create --body ${heredoc("It's done.\nsegunda linha")} --title ${long}`, demands: [ACTIVE] })
+  assert.ok(paths.every(p => !p.includes('\n')))
+  assert.ok(paths.every(p => p.split('/').every(part => part.length <= 255)))
+  assert.ok(paths.includes('/p/gh'))
+})
 
 for (const [name, input, expected] of shellCases) {
   test(`terminal: ${name}`, () => assert.deepEqual(decideLock({ ...DEFAULTS, ...input }), expected === true ? { allow: true } : { deny: expected }))
