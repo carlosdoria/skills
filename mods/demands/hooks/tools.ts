@@ -4,7 +4,7 @@
 import type { EngineInterface, On } from 'claude-code'
 import { askUser, requestApproval } from './approval'
 import {
-  configChangedOutsidePlugin, currentBranch, defaultBranches, fsFromMod, git, localIdentity, projectStore, worktreeOf, worktreePathFor
+  configChangedOutsidePlugin, currentBranch, defaultBranches, fsFromMod, git, localIdentity, projectStore, sessionWork, worktreeOf, worktreePathFor
 } from './adapters'
 import {
   PLAN_SECTIONS, activeDemand, checkTransition, createStorage, readPlan, transition, validatePlan, withPlan,
@@ -190,6 +190,7 @@ async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Ans
   inState(d, ['planned', 'todo'], 'executar')
   if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
   const identity = await ctx.identity()
+  await refuseIfOtherActive($, ctx, d)
   const branch = str(input.branch).trim()
   const approval = { store: ctx.store, demand: d, autoApprove: ctx.autoApprove }
 
@@ -230,6 +231,12 @@ async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Ans
   check(checkTransition(fresh, 'created', { identity, reason }))
   const back = await apply(ctx, fresh, 'created', { approved: false, note: reason.trim() })
   return ok(`Plano recusado: ${d.id} voltou para Criada. Motivo: ${reason.trim()}`, summary(back))
+}
+
+/** Recusa se outra demanda está ativa nesta sessão (em S ou em W), pela mesma regra da guarda. */
+async function refuseIfOtherActive ($: EngineInterface, ctx: Ctx, d: Demand) {
+  const { active } = await sessionWork($, ctx.root, (await ctx.store.list()).demands, await ctx.identity())
+  if (active && active.id !== d.id) refuse(`${active.id} já está em Fazendo nesta pasta; pause ou conclua antes de iniciar ${d.id}`)
 }
 
 /** Se a demanda em Fazendo é desta sessão: em S (máquina e pasta) ou em W (máquina e branch). */

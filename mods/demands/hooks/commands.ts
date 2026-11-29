@@ -1,8 +1,8 @@
 // Os 5 comandos. O engine só aceita letras, dígitos, "_" e "-" no nome, por
 // isso /demands-<name> e não /demands:<name>.
 import type { EngineInterface, On } from 'claude-code'
-import { localIdentity, projectStore } from './adapters'
-import { activeDemand, type Demand, type State } from './lib'
+import { localIdentity, projectStore, sessionWork } from './adapters'
+import { type Demand, type State } from './lib'
 import { DISABLED, LABELS } from './tools'
 
 type Reply = { text: string, context?: string[] }
@@ -52,7 +52,7 @@ async function next ($: EngineInterface): Promise<Reply> {
   const { root, store, isEnabled } = await enabledStore($)
   if (!isEnabled) return { text: DISABLED }
   const { demands } = await store.list() // já em ordem de criação
-  const active = activeDemand(demands, await localIdentity($, root))
+  const active = (await sessionWork($, root, demands, await localIdentity($, root))).active
   if (active) {
     return {
       text: `${active.id} (${active.title}) já está em Fazendo nesta pasta.`,
@@ -82,7 +82,7 @@ async function status ($: EngineInterface): Promise<Reply> {
   const config = await store.readConfig()
   const { demands, errors } = await store.list()
   const count = (s: State) => demands.filter((d: Demand) => d.state === s).length
-  const active = activeDemand(demands, await localIdentity($, root))
+  const active = (await sessionWork($, root, demands, await localIdentity($, root))).active
   const lines = [
     `Demandas em ${root}`,
     STATES.map(s => `${LABELS[s]}: ${count(s)}`).join(' · '),

@@ -129,3 +129,13 @@ test('dashboard que cai em menos de 2 s devolve a linha para o terminal', async 
   expect(res.text).toContain(`node ${PLUGIN_ROOT}/dashboard/server.mjs --project /p`)
   expect(r.runs.some(argv => argv[0] === 'open')).toBe(false)
 })
+
+test('achado 9: sessão aberta em W reconhece a demanda ativa no next e no status', async ($, on) => {
+  const S = '/r/app'
+  const W = '/r/app-feat-csv'
+  const doing = demandIn('doing', { doing_by: { ...MINE, folder: S }, branch: 'feat/csv' })
+  await setup(on, { sessionRoot: W, cwd: W, toplevel: S, worktrees: { [W]: 'feat/csv' }, demands: [doing, newTodo()] })
+  const next = await run($, 'demands-next')
+  expect(next.context?.[0]).toContain('Continue a demanda D-K3F9X2')
+  expect((await run($, 'demands-status')).text).toContain('Em Fazendo aqui: D-K3F9X2')
+})

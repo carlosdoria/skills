@@ -463,3 +463,13 @@ test('achado 7: commit com outros arquivos não é enviado', async ($, on) => {
   expect(res.text).toContain('src/segredo.ts')
   expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(false)
 })
+
+test('achado 9: sessão aberta em W não inicia outra demanda', async ($, on) => {
+  const doing = demandIn('doing', { doing_by: OWNER, branch: 'feat/csv' })
+  const todo = demandIn('todo', { id: 'D-BBBBBB' })
+  const r = await setup(on, { sessionRoot: W, cwd: W, toplevel: S, worktrees: { [W]: 'feat/csv' }, demands: [doing, todo], answers: [] })
+  const res = await call($, 'execute', { id: 'D-BBBBBB', branch: 'feat/outra' })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('D-K3F9X2 já está em Fazendo')
+  expect(r.questions).toHaveLength(0)
+})
