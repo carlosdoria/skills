@@ -190,13 +190,24 @@ async function writeCopies ($: EngineInterface, d: Demand, roots: string[]) {
       written.push({ path, before })
     }
   } catch (err) {
+    const stuck: string[] = []
     for (const { path, before } of written.reverse()) {
       try {
-        if (before === null) await git($, ['rm', '-f', '--', path], '/')
-        else await fs.write(path, before)
-      } catch { /* segue desfazendo as outras */ }
+        if (before === null) {
+          const r = await git($, ['rm', '-f', '--', path], '/')
+          if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `saída ${r.exitCode}`)
+        } else {
+          await fs.write(path, before)
+        }
+      } catch (undo) {
+        // segue desfazendo as outras e conta qual ficou como
+        stuck.push(`${path} ficou com a gravação nova (${LABELS[d.state]}): ${undo instanceof Error ? undo.message : String(undo)}`)
+      }
     }
-    throw new Error(`não deu para gravar as cópias de ${d.id} (${err instanceof Error ? err.message : String(err)}); nenhuma cópia mudou`)
+    const cause = err instanceof Error ? err.message : String(err)
+    throw new Error(stuck.length
+      ? `não deu para gravar as cópias de ${d.id} (${cause}) e não deu para desfazer: ${stuck.join('; ')}`
+      : `não deu para gravar as cópias de ${d.id} (${cause}); nenhuma cópia mudou`)
   }
 }
 
@@ -212,8 +223,19 @@ async function startWork ($: EngineInterface, ctx: Ctx, todo: Demand, branch: st
   try {
     await writeCopies($, doing, [ctx.root, worktree])
   } catch (err) {
-    await ctx.store.write(todo)
-    return { isError: true, result: null, text: `${todo.id} ficou em To-do: a worktree ${worktree} foi criada, mas ${err instanceof Error ? err.message : String(err)}. Peça de novo depois de conferir a pasta.` }
+    // Em To-do com a branch: a nova tentativa do execute cai na retomada, na worktree criada.
+    let back = ''
+    try {
+      await ctx.store.write({ ...todo, branch })
+    } catch (again) {
+      back = ` Também não deu para voltar ${ctx.root} para To-do (${again instanceof Error ? again.message : String(again)}).`
+    }
+    return {
+      isError: true,
+      result: null,
+      text: `A worktree ${worktree} foi criada, mas ${err instanceof Error ? err.message : String(err)}.${back} ` +
+        `Confira as pastas e chame o execute de novo: ele retoma na worktree ${worktree} (branch ${branch}).`
+    }
   }
   return started(doing, worktree)
 }
@@ -256,8 +278,12 @@ async function resumeWorktree ($: EngineInterface, ctx: Ctx, d: Demand): Promise
   const worktree: string = (await worktreeOf($, ctx.root, branch)) ??
     refuse(`a branch ${branch} da ${d.id} não tem worktree; recrie com git worktree add <pasta> ${branch} ou peça ao usuário`)
   await refuseIfNotOnBranch($, worktree, branch)
-  const copy = await createStorage({ root: worktree, fs: fsFromMod($) }).read(d.id).catch(() => null)
-  if (copy === null || copy.state !== 'todo' || copy.branch !== branch) {
+  // Sem cópia em W (a gravação falhou depois de criar a worktree): a retomada recria.
+  // Cópia que existe precisa ser a pausada desta demanda.
+  const fs = fsFromMod($)
+  const exists = await fs.exists(`${worktree}/demands/${d.id}.md`)
+  const copy = exists ? await createStorage({ root: worktree, fs }).read(d.id).catch(() => null) : null
+  if (exists && (copy === null || copy.state !== 'todo' || copy.branch !== branch)) {
     refuse(`a worktree ${worktree} não tem a ${d.id} pausada na branch ${branch}; não retomo nela`)
   }
   return worktree

@@ -598,13 +598,37 @@ test('achado 11: retomar com outra branch é recusado', async ($, on) => {
   expect(r.questions).toHaveLength(0)
 })
 
-test('achado 11: não retoma numa worktree que não tem a demanda pausada', async ($, on) => {
+test('achado 11: não retoma numa worktree cuja cópia diverge da demanda pausada', async ($, on) => {
   const paused = demandIn('todo', { branch: 'feat/csv' })
-  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [paused], answers: [] })
+  const other = demandIn('done', { branch: 'feat/csv' })
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [paused], demandsAt: { [W]: [other] }, answers: [] })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
   expect(res.isError).toBe(true)
   expect(res.text).toContain('não tem a D-K3F9X2 pausada')
   expect((await r.demand('D-K3F9X2')).state).toBe('todo')
+})
+
+test('N5: falha nas cópias depois de criar a worktree; a nova tentativa retoma', async ($, on) => {
+  const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], failWritesUnder: W, failWritesTimes: 1, answers: ['Executar', 'Executar'] })
+  const first = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(first.isError).toBe(true)
+  expect(await r.demand('D-K3F9X2')).toMatchObject({ state: 'todo', branch: 'feat/csv' })
+  const again = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(again.isError).toBeUndefined()
+  expect(r.questions[1]?.question).toContain('Vou retomar na worktree')
+  expect(worktreeRuns(r)).toHaveLength(1)
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing')
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('doing')
+})
+
+test('N7: falha no desfazer das cópias é contada na mensagem', async ($, on) => {
+  const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], failWritesUnder: W, failUndoUnder: S, answers: ['Executar'] })
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('não deu para desfazer')
+  expect(res.text).toContain(`${S}/demands/D-K3F9X2.md`)
+  expect(res.text).not.toContain('nenhuma cópia mudou')
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing') // o desfazer falhou: a cópia de S ficou com a gravação nova
 })
 
 test('achado 11: branch registrada sem worktree é recusada', async ($, on) => {

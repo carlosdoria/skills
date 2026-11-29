@@ -76,6 +76,10 @@ type Options = {
   gitFailsTimes?: number
   /** Gravações dentro desta pasta falham (simula disco com problema numa cópia). */
   failWritesUnder?: string
+  /** Quantas gravações em failWritesUnder falham (padrão: todas). */
+  failWritesTimes?: number
+  /** Nesta pasta, as gravações falham depois que uma de failWritesUnder falhou (simula falha no desfazer). */
+  failUndoUnder?: string
   /** Repositório no padrão bare + worktree (git common dir bare). */
   bare?: boolean
   /** Branch atual da raiz do repositório principal. */
@@ -159,6 +163,7 @@ function world (on: On, options: Options) {
   /** Arquivos (caminho absoluto) sem mudança desde o último commit. */
   const committed = new Set<string>()
   let gitFailures = 0
+  let writeFailures = 0
   const changeAt = (dir: string | null) => (dir !== null ? options.configChangeAt?.[dir] : undefined) ?? options.configChange
   /** Pasta (cwd) de cada processo rodado, na mesma ordem de `runs`. */
   const runCwds: Array<string | undefined> = []
@@ -175,7 +180,11 @@ function world (on: On, options: Options) {
   on('fs.read', async (_, e) => { failFs(); return { value: await fs.read(e.path) } })
   on('fs.write', async (_, e) => {
     failFs()
-    if (options.failWritesUnder && under(e.path, options.failWritesUnder)) throw new Error(`EIO: ${e.path}`)
+    if (options.failWritesUnder && under(e.path, options.failWritesUnder) && writeFailures < (options.failWritesTimes ?? Infinity)) {
+      writeFailures++
+      throw new Error(`EIO: ${e.path}`)
+    }
+    if (options.failUndoUnder && under(e.path, options.failUndoUnder) && writeFailures > 0) throw new Error(`EIO no desfazer: ${e.path}`)
     await fs.write(e.path, e.text)
     committed.delete(e.path)
     return { value: undefined }
