@@ -185,31 +185,49 @@ async function startWork ($: EngineInterface, ctx: Ctx, todo: Demand, branch: st
   return started(doing, worktree)
 }
 
-async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
-  const d = await ctx.store.read(requireText(input, 'id'))
+/** Validações do execute; rodam antes do diálogo e de novo depois da aprovação. */
+async function executeChecks ($: EngineInterface, ctx: Ctx, id: string, branch: string) {
+  const d = await ctx.store.read(id)
   inState(d, ['planned', 'todo'], 'executar')
   if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
-  const identity = await ctx.identity()
   await refuseIfOtherActive($, ctx, d)
+  const identity = await ctx.identity()
+  if (d.state === 'todo') check(checkTransition(d, 'doing', { identity, demands: (await ctx.store.list()).demands }))
+  else check(checkTransition(d, 'todo', { identity }))
+  const worktree = await prepareWorktree($, ctx, branch)
+  return { d, worktree, prompt: readPlan(d)?.executionPrompt ?? '' }
+}
+
+/** Depois da aprovação: nada que importa pode ter mudado durante o diálogo. */
+async function recheckExecute ($: EngineInterface, ctx: Ctx, before: { d: Demand, worktree: string, prompt: string }, branch: string) {
+  const after = await executeChecks($, ctx, before.d.id, branch)
+  if (after.d.state !== before.d.state) refuse(`${before.d.id} mudou de estado durante a aprovação; peça de novo`)
+  if (after.prompt !== before.prompt) refuse(`o prompt mudou durante a aprovação de ${before.d.id}; aprove de novo`)
+  if (after.worktree !== before.worktree) refuse(`a worktree mudou durante a aprovação de ${before.d.id}; peça de novo`)
+  return after.d
+}
+
+async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
+  const id = requireText(input, 'id')
   const branch = str(input.branch).trim()
+  const before = await executeChecks($, ctx, id, branch)
+  const { d, worktree } = before
+  const identity = await ctx.identity()
   const approval = { store: ctx.store, demand: d, autoApprove: ctx.autoApprove }
 
   if (d.state === 'todo') {
-    check(checkTransition(d, 'doing', { identity, demands: (await ctx.store.list()).demands }))
-    const worktree = await prepareWorktree($, ctx, branch)
     const answer = await requestApproval($, approval, `Executar a ${d.id} agora? Vou criar a worktree ${worktree} na branch ${branch}.`, ['Executar', 'Agora não'])
     if (answer !== 'Executar') return noApproval(d.id)
-    return startWork($, ctx, await ctx.store.read(d.id), branch, worktree)
+    return startWork($, ctx, await recheckExecute($, ctx, before, branch), branch, worktree)
   }
 
-  check(checkTransition(d, 'todo', { identity }))
-  const worktree = await prepareWorktree($, ctx, branch)
   const answer = await requestApproval($, approval, `Plano da ${d.id} pronto. Aprovar e executar? Vou criar a worktree ${worktree} na branch ${branch}.`,
     ['Aprovar e executar', 'Só aprovar (To-do)', 'Recusar'])
   if (answer === null) return noApproval(d.id)
 
   if (answer === 'Aprovar e executar' || answer === 'Só aprovar (To-do)') {
-    const todo = transition(await ctx.store.read(d.id), 'todo', { identity, now: now(), approved: approvedAs(ctx) })
+    const fresh = await recheckExecute($, ctx, before, branch)
+    const todo = transition(fresh, 'todo', { identity, now: now(), approved: approvedAs(ctx) })
     if (answer === 'Só aprovar (To-do)') {
       await ctx.store.write(todo)
       return ok(`Plano aprovado: ${d.id} está em To-do.`, summary(todo))
@@ -228,6 +246,7 @@ async function execute ($: EngineInterface, ctx: Ctx, input: Input): Promise<Ans
     : answer
   if (reason === null || reason.trim() === '') return noApproval(d.id)
   const fresh = await ctx.store.read(d.id)
+  inState(fresh, ['planned'], 'recusar o plano')
   check(checkTransition(fresh, 'created', { identity, reason }))
   const back = await apply(ctx, fresh, 'created', { approved: false, note: reason.trim() })
   return ok(`Plano recusado: ${d.id} voltou para Criada. Motivo: ${reason.trim()}`, summary(back))
@@ -246,32 +265,48 @@ async function ownsDemand ($: EngineInterface, ctx: Ctx, d: Demand): Promise<boo
   return d.doing_by?.machine === me.machine && !!d.branch && (await currentBranch($, ctx.root)) === d.branch
 }
 
-async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
-  const d = await ctx.store.read(requireText(input, 'id'))
+/** Validações do complete; rodam antes do diálogo, depois da aprovação e antes de commitar e enviar. */
+async function completeChecks ($: EngineInterface, ctx: Ctx, id: string, pr: string) {
+  const d = await ctx.store.read(id)
   inState(d, ['doing'], 'concluir')
   if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
   if (!(await ownsDemand($, ctx, d))) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; conclua de lá.`)
   if (!d.branch) refuse(`${d.id} não tem branch registrada; não sei em que worktree concluir`)
   const worktree: string = (await worktreeOf($, ctx.root, d.branch as string)) ??
     refuse(`não achei a worktree da branch ${d.branch}; ela precisa existir para concluir ${d.id}`)
-  const wBranch = await currentBranch($, worktree)
-  if (wBranch === null || (await defaultBranches($, worktree)).has(wBranch)) {
-    refuse(`a worktree ${worktree} está na branch padrão (${wBranch ?? 'sem branch'}); a demanda conclui na branch ${d.branch}`)
-  }
-  const pr = str(input.pr).trim()
+  await refuseIfNotOnBranch($, worktree, d.branch as string)
   check(checkTransition(d, 'done', { identity: await ctx.identity(), pr }))
+  return { d, worktree }
+}
+
+/** Recusa se a worktree não está na branch da demanda, ou está na padrão. */
+async function refuseIfNotOnBranch ($: EngineInterface, worktree: string, branch: string) {
+  const current = await currentBranch($, worktree)
+  if (current === null || (await defaultBranches($, worktree)).has(current)) {
+    refuse(`a worktree ${worktree} está na branch padrão (${current ?? 'sem branch'}); a demanda conclui na branch ${branch}`)
+  }
+  if (current !== branch) refuse(`a worktree ${worktree} está na branch ${current}, não na ${branch} da demanda`)
+}
+
+async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
+  const id = requireText(input, 'id')
+  const pr = str(input.pr).trim()
+  const { d, worktree } = await completeChecks($, ctx, id, pr)
   const answer = await requestApproval($, { store: ctx.store, demand: d, autoApprove: ctx.autoApprove },
     `PR da ${d.id} aberto: ${pr}. Marcar como Concluída e enviar a demanda para o PR?`, ['Concluir', 'Ainda não'])
   if (answer !== 'Concluir') return noApproval(d.id)
+  const after = await completeChecks($, ctx, id, pr)
+  if (after.worktree !== worktree) refuse(`a worktree de ${d.id} mudou durante a aprovação; peça de novo`)
 
   // Na worktree: grava Concluída e envia para o PR. Sem demanda ativa a trava
   // fecha o commit do agente; quem envia é o plugin, por $.process.run.
-  const done = transition(await ctx.store.read(d.id), 'done', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), pr })
+  const done = transition(after.d, 'done', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), pr })
   await writeCopies($, done, [worktree])
   const file = `demands/${d.id}.md`
   // O commit leva só o arquivo da demanda (--only), mesmo com outras coisas staged em W.
   const steps = [['git', 'add', file], ['git', 'commit', '--only', '-m', `docs: demanda ${d.id} concluída`, '--', file], ['git', 'push', '-u', 'origin', 'HEAD']]
   for (const argv of steps) {
+    if (argv[1] !== 'add') await refuseIfNotOnBranch($, worktree, d.branch as string)
     if (argv[1] === 'push') {
       const extra = await committedExtra($, worktree, file)
       if (extra !== null) {
@@ -327,7 +362,10 @@ async function pause ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answe
   const answer = await requestApproval($, { store: ctx.store, demand: d, autoApprove: ctx.autoApprove },
     `Pausar a ${d.id} e voltar para To-do?`, ['Pausar', 'Continuar'])
   if (answer !== 'Pausar') return noApproval(d.id)
-  const paused = transition(await ctx.store.read(d.id), 'todo', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), ...(reason ? { note: reason } : {}) })
+  const fresh = await ctx.store.read(d.id)
+  inState(fresh, ['doing'], 'pausar')
+  if (!(await ownsDemand($, ctx, fresh))) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; pause de lá.`)
+  const paused = transition(fresh, 'todo', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), ...(reason ? { note: reason } : {}) })
   // As duas cópias (S e W) voltam para To-do; a worktree e a branch ficam.
   const worktree = d.branch ? await worktreeOf($, ctx.root, d.branch) : null
   await writeCopies($, paused, [ctx.root, ...(d.doing_by?.folder ? [d.doing_by.folder] : []), ...(worktree ? [worktree] : [])])
@@ -391,13 +429,38 @@ export const TOOLS = [
   }
 ] as const
 
+// Uma operação que muda demandas por vez em cada projeto (nesta sessão): a
+// segunda espera a primeira terminar, diálogo incluído, e revalida tudo.
+const queues = new Map<string, Promise<unknown>>()
+
+async function serialized<T> (key: string, work: () => Promise<T>): Promise<T> {
+  const previous = queues.get(key) ?? Promise.resolve()
+  const current = previous.catch(() => undefined).then(work)
+  const tail = current.catch(() => undefined)
+  queues.set(key, tail)
+  try {
+    return await current
+  } finally {
+    if (queues.get(key) === tail) queues.delete(key)
+  }
+}
+
 /** Atende uma chamada `mcp__demands__<name>`; recusas e falhas viram erro da ferramenta. */
 export async function serveTool ($: EngineInterface, e: Input & { tool: string }): Promise<Answer> {
   const name = e.tool.replace(/^mcp__demands__/, '')
   try {
     const ctx = await context($)
+    if (name !== 'list') return await serialized(ctx.root, () => dispatch($, ctx, name, e))
+    return await list($, ctx)
+  } catch (err) {
+    const text = err instanceof Error ? err.message : String(err)
+    return { isError: true, result: null, text: err instanceof Refusal ? text : `demands: ${text}` }
+  }
+}
+
+async function dispatch ($: EngineInterface, ctx: Ctx, name: string, e: Input & { tool: string }): Promise<Answer> {
+  try {
     switch (name) {
-      case 'list': return await list($, ctx)
       case 'create': return await create($, ctx, e)
       case 'plan': return await plan($, ctx, e)
       case 'ask': return await ask($, ctx, e)

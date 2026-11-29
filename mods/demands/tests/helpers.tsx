@@ -2,7 +2,8 @@
 // ficam abaixo do plugin e fazem o papel do engine (arquivos, processos,
 // ambiente, agentes, diálogos e notificações).
 import type { On } from 'claude-code'
-import { createStorage, type Demand, type Plan } from '../hooks/lib'
+import { createStorage, readPlan, withPlan, type Demand, type Plan } from '../hooks/lib'
+export { readPlan, withPlan }
 // @ts-expect-error tests/helpers.mjs não tem .d.ts; tipos declarados abaixo
 import * as shared from './helpers.mjs'
 
@@ -61,6 +62,8 @@ type Options = {
   links?: Record<string, string>
   /** demands/config.json com mudança fora do HEAD: alterado ou não rastreado. */
   configChange?: 'modified' | 'untracked'
+  /** Roda enquanto o diálogo de aprovação está aberto (simula mudanças nesse meio-tempo). */
+  onAsk?: (w: { store: ReturnType<typeof createStorage>, worktrees: Record<string, string> }) => void | Promise<void>
   /** Arquivos já staged na worktree antes do complete (o commit não deve levá-los). */
   staged?: string[]
   /** Força a lista de arquivos que `git show --name-only HEAD` devolve. */
@@ -274,6 +277,7 @@ function world (on: On, options: Options) {
       questions.push({ question: q.question, options: q.options.map(o => o.label) })
       const answer = answers.shift()
       if (answer === undefined) throw new Error(`pergunta sem resposta preparada: ${q.question}`)
+      await options.onAsk?.(self)
       if (answer === DISMISS) return { deny: 'diálogo fechado' }
       return { result: { questions: [q], answers: { [q.question]: answer } } } as never
     }
@@ -289,7 +293,7 @@ function world (on: On, options: Options) {
   on('tool.register', (_, e) => { tools.push(e); return { value: { tool: `mcp__demands__${e.name}` } } })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
-  return {
+  const self = {
     root,
     fs,
     store,
@@ -308,4 +312,5 @@ function world (on: On, options: Options) {
     async demandAt (at: string, id: string) { return createStorage({ root: at, fs }).read(id) },
     exists (rel: string) { return fs.files.has(`${root}/${rel}`) }
   }
+  return self
 }

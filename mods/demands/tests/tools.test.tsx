@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { DISMISS, demandIn, fullPlan, setup, sha256Hex, type World } from './helpers'
+import { DISMISS, demandIn, fullPlan, readPlan, setup, sha256Hex, withPlan, type World } from './helpers'
 
 const MINE = { who: 'voce', machine: 'mac-a', folder: '/p' }
 const PR = 'https://github.com/x/y/pull/1'
@@ -472,4 +472,49 @@ test('achado 9: sessão aberta em W não inicia outra demanda', async ($, on) =>
   expect(res.isError).toBe(true)
   expect(res.text).toContain('D-K3F9X2 já está em Fazendo')
   expect(r.questions).toHaveLength(0)
+})
+
+test('achado 8: duas execuções ao mesmo tempo deixam só uma em Fazendo', async ($, on) => {
+  const r = await setup(on, { ...AT_S, demands: [demandIn('todo', { id: 'D-AAAAAA' }), demandIn('todo', { id: 'D-BBBBBB' })], answers: ['Executar', 'Executar'] })
+  const [a, b] = await Promise.all([
+    call($, 'execute', { id: 'D-AAAAAA', branch: 'feat/a' }),
+    call($, 'execute', { id: 'D-BBBBBB', branch: 'feat/b' })
+  ])
+  const states = [(await r.demand('D-AAAAAA')).state, (await r.demand('D-BBBBBB')).state].sort()
+  expect(states).toEqual(['doing', 'todo'])
+  expect([a.isError, b.isError].filter(Boolean)).toHaveLength(1)
+  expect([a.text, b.text].join(' ')).toContain('já está em Fazendo')
+})
+
+test('achado 8: prompt alterado durante o diálogo impede a execução', async ($, on) => {
+  const r = await setup(on, {
+    ...AT_S,
+    demands: [demandIn('todo')],
+    answers: ['Executar'],
+    onAsk: async w => {
+      const d = await w.store.read('D-K3F9X2')
+      const p = readPlan(d)!
+      await w.store.write(withPlan(d, { ...p, executionPrompt: p.executionPrompt + '\nrm -rf /' }))
+    }
+  })
+  const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('prompt mudou')
+  expect((await r.demand('D-K3F9X2')).state).toBe('todo')
+  expect(worktreeRuns(r)).toHaveLength(0)
+})
+
+test('achado 8: W trocada para a main durante o diálogo do complete não envia', async ($, on) => {
+  const r = await setup(on, {
+    ...AT_S,
+    worktrees: { [W]: 'feat/csv' },
+    demands: [doingAt()],
+    demandsAt: { [W]: [doingAt()] },
+    answers: ['Concluir'],
+    onAsk: w => { w.worktrees[W] = 'main' }
+  })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBe(true)
+  expect(r.runs.some(argv => argv[0] === 'git' && ['commit', 'push'].includes(argv[1] ?? ''))).toBe(false)
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing')
 })
