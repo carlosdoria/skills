@@ -97,6 +97,7 @@ async function create ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answ
 async function plan ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
   const d = await ctx.store.read(requireText(input, 'id'))
   inState(d, ['created'], 'planejar')
+  await refuseIfConfigChanged($, [ctx.root])
   if (d.planning) return ok(`${d.id} já tem aprovação para planejar: delegue ao agente demands:planner.`, summary(d))
   const answer = await requestApproval($, { store: ctx.store, demand: d, autoApprove: ctx.autoApprove },
     `Vou planejar a ${d.id} (${d.title}) com o planejador. Posso começar?`, ['Pode planejar', 'Agora não'])
@@ -134,6 +135,7 @@ function planFrom (input: unknown): Plan {
 async function savePlan ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answer> {
   const d = await ctx.store.read(requireText(input, 'id'))
   inState(d, ['created'], 'salvar o plano')
+  await refuseIfConfigChanged($, [ctx.root])
   if (!d.planning) refuse(PLAN_FIRST)
   const p = planFrom(input.plan)
   const problems = validatePlan(p)
@@ -216,11 +218,22 @@ async function startWork ($: EngineInterface, ctx: Ctx, todo: Demand, branch: st
   return started(doing, worktree)
 }
 
+/**
+ * Recusa se demands/config.json mudou fora do plugin em alguma das raízes (S e
+ * W). Roda antes de qualquer aprovação, inclusive a automática: um config
+ * alterado à revelia não pode ligar o autoApprove.
+ */
+async function refuseIfConfigChanged ($: EngineInterface, roots: string[]) {
+  for (const root of [...new Set(roots)]) {
+    if (await configChangedOutsidePlugin($, root)) refuse(`${CONFIG_CHANGED} (em ${root})`)
+  }
+}
+
 /** Validações do execute; rodam antes do diálogo e de novo depois da aprovação. */
 async function executeChecks ($: EngineInterface, ctx: Ctx, id: string, branch: string) {
   const d = await ctx.store.read(id)
   inState(d, ['planned', 'todo'], 'executar')
-  if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
+  await refuseIfConfigChanged($, [ctx.root])
   await refuseIfOtherActive($, ctx, d)
   const identity = await ctx.identity()
   if (d.state === 'todo') check(checkTransition(d, 'doing', { identity, demands: (await ctx.store.list()).demands }))
@@ -300,11 +313,12 @@ async function ownsDemand ($: EngineInterface, ctx: Ctx, d: Demand): Promise<boo
 async function completeChecks ($: EngineInterface, ctx: Ctx, id: string, pr: string) {
   const d = await ctx.store.read(id)
   inState(d, ['doing'], 'concluir')
-  if (await configChangedOutsidePlugin($, ctx.root)) refuse(CONFIG_CHANGED)
+  await refuseIfConfigChanged($, [ctx.root, ...(d.doing_by?.folder ? [d.doing_by.folder] : [])])
   if (!(await ownsDemand($, ctx, d))) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; conclua de lá.`)
   if (!d.branch) refuse(`${d.id} não tem branch registrada; não sei em que worktree concluir`)
   const worktree: string = (await worktreeOf($, ctx.root, d.branch as string)) ??
     refuse(`não achei a worktree da branch ${d.branch}; ela precisa existir para concluir ${d.id}`)
+  await refuseIfConfigChanged($, [worktree])
   await refuseIfNotOnBranch($, worktree, d.branch as string)
   check(checkTransition(d, 'done', { identity: await ctx.identity(), pr }))
   return { d, worktree }
@@ -430,6 +444,8 @@ async function pause ($: EngineInterface, ctx: Ctx, input: Input): Promise<Answe
   const d = await ctx.store.read(requireText(input, 'id'))
   inState(d, ['doing'], 'pausar')
   if (!(await ownsDemand($, ctx, d))) refuse(`${d.id} está em Fazendo por outra máquina ou pasta; pause de lá.`)
+  const pauseWorktree = d.branch ? await worktreeOf($, ctx.root, d.branch) : null
+  await refuseIfConfigChanged($, [ctx.root, ...(d.doing_by?.folder ? [d.doing_by.folder] : []), ...(pauseWorktree ? [pauseWorktree] : [])])
   const reason = str(input.reason).trim()
   const answer = await requestApproval($, { store: ctx.store, demand: d, autoApprove: ctx.autoApprove },
     `Pausar a ${d.id} e voltar para To-do?`, ['Pausar', 'Continuar'])

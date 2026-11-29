@@ -558,6 +558,36 @@ test('achado 10: falha ao gravar a cópia de W não deixa S em Fazendo', async (
   expect((await edits($, `${S}/src/a.ts`)).deny).toContain('/demands-next')
 })
 
+test('achado 12: complete em S recusa config alterado em W', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, configChangeAt: { [W]: 'modified' }, answers: [] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('o config das demandas mudou fora do plugin')
+  expect(r.questions).toHaveLength(0)
+  expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('doing')
+})
+
+test('achado 12: pause recusa config alterado antes de aprovar sozinho', async ($, on) => {
+  const r = await setup(on, { autoApprove: true, configChange: 'modified', demands: [demandIn('doing', { doing_by: { ...MINE } })] })
+  const res = await call($, 'pause', { id: 'D-K3F9X2' })
+  expect(res.isError).toBe(true)
+  expect(res.text).toContain('o config das demandas mudou fora do plugin')
+  expect((await r.demand('D-K3F9X2')).state).toBe('doing')
+})
+
+test('achado 12: plan e save_plan recusam config alterado', async ($, on) => {
+  const r = await setup(on, { autoApprove: true, configChange: 'modified' })
+  const { result: d } = await call($, 'create', { title: 'CSV', idea: 'exportar' })
+  const planned = await call($, 'plan', { id: d.id })
+  expect(planned.isError).toBe(true)
+  expect(planned.text).toContain('o config das demandas mudou fora do plugin')
+  expect((await r.demand(d.id)).planning).toBe(false)
+  await r.store.write({ ...(await r.demand(d.id)), planning: true })
+  const saved = await call($, 'save_plan', { id: d.id, plan: fullPlan() })
+  expect(saved.isError).toBe(true)
+  expect((await r.demand(d.id)).state).toBe('created')
+})
+
 test('achado 13: a instrução de cd escapa a pasta para o shell', async ($, on) => {
   const evil = "feat/x';touch${IFS}OWNED;#"
   const wt = "/r/app-feat-x';touch${IFS}OWNED;#"

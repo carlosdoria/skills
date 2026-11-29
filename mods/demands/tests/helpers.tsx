@@ -62,6 +62,8 @@ type Options = {
   links?: Record<string, string>
   /** demands/config.json com mudança fora do HEAD: alterado ou não rastreado. */
   configChange?: 'modified' | 'untracked'
+  /** Mudança no config só numa raiz (S ou W): raiz -> tipo. Vale sobre configChange. */
+  configChangeAt?: Record<string, 'modified' | 'untracked'>
   /** Roda enquanto o diálogo de aprovação está aberto (simula mudanças nesse meio-tempo). */
   onAsk?: (w: { store: ReturnType<typeof createStorage>, worktrees: Record<string, string> }) => void | Promise<void>
   /** Arquivos já staged na worktree antes do complete (o commit não deve levá-los). */
@@ -157,6 +159,7 @@ function world (on: On, options: Options) {
   /** Arquivos (caminho absoluto) sem mudança desde o último commit. */
   const committed = new Set<string>()
   let gitFailures = 0
+  const changeAt = (dir: string | null) => (dir !== null ? options.configChangeAt?.[dir] : undefined) ?? options.configChange
   /** Pasta (cwd) de cada processo rodado, na mesma ordem de `runs`. */
   const runCwds: Array<string | undefined> = []
   const spawns: string[][] = []
@@ -255,10 +258,10 @@ function world (on: On, options: Options) {
     }
     if (line === 'git ls-files --error-unmatch demands/config.json') {
       if (here === null) return fail('fatal: not a git repository (or any of the parent directories): .git')
-      return options.configChange === 'untracked' ? { value: { ...fail("error: pathspec 'demands/config.json' did not match").value, exitCode: 1 } } : ok('demands/config.json\n')
+      return changeAt(here) === 'untracked' ? { value: { ...fail("error: pathspec 'demands/config.json' did not match").value, exitCode: 1 } } : ok('demands/config.json\n')
     }
     if (line === 'git diff --quiet HEAD -- demands/config.json') {
-      return options.configChange === 'modified' ? { value: { ...fail('').value, exitCode: 1 } } : ok('')
+      return changeAt(here) === 'modified' ? { value: { ...fail('').value, exitCode: 1 } } : ok('')
     }
     if (argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? '')) {
       if (options.gitFails === argv[1] && gitFailures < (options.gitFailsTimes ?? Infinity)) {
