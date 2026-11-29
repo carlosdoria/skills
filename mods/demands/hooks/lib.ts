@@ -65,7 +65,7 @@ export const activeDemand: (demands: Demand[], identity: Identity) => Demand | n
 export const checkTransition: (d: Demand, to: State, ctx: { identity: Identity, demands?: Demand[], reason?: string, pr?: string }) => string | null = statesMod.checkTransition
 export const transition: (d: Demand, to: State, meta: { identity: Identity, now: string, approved: HistoryEvent['approved'], note?: string, pr?: string }) => Demand = statesMod.transition
 
-export const MESSAGES: Readonly<Record<'noDemand' | 'demandsViaPluginOnly' | 'configUserOnly' | 'plugin' | 'commitWithoutDemand' | 'outsideProject', string>> = lockMod.MESSAGES
+export const MESSAGES: Readonly<Record<'noDemand' | 'demandsViaPluginOnly' | 'configUserOnly' | 'plugin' | 'commitWithoutDemand' | 'outsideProject' | 'opaque', string>> = lockMod.MESSAGES
 export const isInsideWorkArea: (path: string, e: { root: string, workAreas?: string[] }) => boolean = lockMod.isInsideWorkArea
 export const resolvePath: (base: string, path: string) => string = lockMod.resolvePath
 export const expandHome: (path: string, home: string | null | undefined) => string = lockMod.expandHome

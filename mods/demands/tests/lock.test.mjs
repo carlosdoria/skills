@@ -126,6 +126,53 @@ shellCases.push(
   ['rsync sem --delete para a raiz passa', withActive('rsync -a a/ ./'), true]
 )
 
+// Revisão cruzada (Codex), achados altos da trava.
+const O = MESSAGES.opaque
+shellCases.push(
+  // 1. redirecionamento é analisado à parte, também na exceção do git
+  ['achado 1: git add . > demands/config.json', withActive('git add . > demands/config.json'), MESSAGES.configUserOnly],
+  ['achado 1: git commit 2> settings.local.json do usuário', withActive('git commit -m x 2> ~/.claude/settings.local.json'), MESSAGES.plugin],
+  ['achado 1: &> para demands/', withActive('git push &> demands/D-K3F9X2.md'), D],
+  ['achado 1: redirecionamento opaco', withActive('git add . > "$OUT"'), O],
+  ['achado 1: 2>&1 e /dev/null passam', withActive('git status 2>&1 > /dev/null'), true],
+  // 2. cd dentro da chamada muda a base
+  ['achado 2: cd src && rm -rf ../demands', withActive('cd src && rm -rf ../demands'), D],
+  ['achado 2: cd .claude && printf > settings.local.json', withActive('cd .claude && printf "{}" > settings.local.json'), MESSAGES.plugin],
+  ['achado 2: cd /tmp && touch x', withActive('cd /tmp && touch x'), `${MESSAGES.outsideProject} Pasta atual: /tmp; projeto: /p.`],
+  ['achado 2: subshell com cd não engana', withActive('(cd /tmp); rm -rf demands'), D],
+  ['achado 2: cd para destino opaco', withActive('cd "$X" && touch y'), O],
+  ['achado 2: cd - é indeterminado', withActive('cd - && touch y'), O],
+  ['achado 2: cd src && touch x passa', withActive('cd src && touch x'), true],
+  // 4. expansões desconhecidas
+  ['achado 4: variáveis montadas', withActive('a=dem; b=ands; rm -rf "$a$b"'), O],
+  ['achado 4: expansão de chaves', withActive('rm -rf {dem,foo}ands'), D],
+  ['achado 4: chaves aninhadas', withActive('rm -rf {x,{dem,y}}ands'), D],
+  ['achado 4: sequência de chaves é opaca', withActive('touch f{1..3}'), O],
+  ['achado 4: variável qualquer como argumento', withActive('echo $X > out.txt'), O],
+  ['achado 4: chaves fora de demands passam', withActive('touch {a,b}.txt'), true],
+  ['achado 4: corpo de heredoc com cat é texto conhecido', withActive("gh pr create --title x --body \"$(cat <<'EOF'\ncita demands/config.json\nEOF\n)\""), true],
+  // 5. formas equivalentes do git
+  ['achado 5: git -Csrc restore ../demands/config.json', withActive('git -Csrc restore ../demands/config.json'), MESSAGES.configUserOnly],
+  ["achado 5: pathspec mágico :(top)", withActive("git restore --source=HEAD -- ':(top)demands/config.json'"), D],
+  ['achado 5: pathspec :/', withActive('git restore --source=HEAD -- :/'), D],
+  ['achado 5: git switch --discard-changes', withActive('git switch --discard-changes other'), D],
+  ['achado 5: git switch -f', withActive('git switch -f other'), D],
+  ['achado 5: alias do git', withActive('git -c alias.x=checkout x -- .'), D],
+  ['achado 5: git rm de demands/', withActive('git rm -r demands'), D],
+  ['achado 5: --work-tree em operação que reescreve', withActive('git --work-tree=/x checkout -- a'), D],
+  ['achado 5: git read-tree -u', withActive('git read-tree -u HEAD'), D],
+  ['achado 5: git apply', withActive('git apply x.patch'), D],
+  ['achado 5: git switch -c passa', withActive('git switch -c feat/y'), true],
+  ['achado 5: git rm de outro arquivo passa', withActive('git rm src/a.ts'), true],
+  // 6. pais de qualquer área protegida
+  ['achado 6: rm -rf .claude', withActive('rm -rf .claude'), MESSAGES.plugin],
+  ['achado 6: rm -rf pai do plugin', withActive('rm -rf /skills/mods'), MESSAGES.plugin],
+  ['achado 6: rm -rf ~/.claude', withActive('rm -rf ~/.claude'), MESSAGES.plugin],
+  ['achado 6: mv ~/.claude', withActive('mv ~/.claude /tmp/x'), MESSAGES.plugin],
+  ['achado 6: git checkout -- .claude', withActive('git checkout -- .claude'), MESSAGES.plugin],
+  ['achado 6: rm de outra pasta de .claude passa', withActive('rm -rf .claude/agents'), true]
+)
+
 for (const [name, input, expected] of shellCases) {
   test(`terminal: ${name}`, () => assert.deepEqual(decideLock({ ...DEFAULTS, ...input }), expected === true ? { allow: true } : { deny: expected }))
 }

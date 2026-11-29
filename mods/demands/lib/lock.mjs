@@ -15,7 +15,8 @@ export const MESSAGES = Object.freeze({
   configUserOnly: 'demands/config.json só é editado por você, não pelo agente.',
   plugin: 'A pasta do plugin de demandas e os arquivos .claude/settings*.json (do projeto e do usuário) não podem ser alterados pelo agente em projetos com demandas.',
   commitWithoutDemand: `Sem demanda em Fazendo nesta pasta, commit e push ficam bloqueados: crie ou inicie uma demanda: ${NEXT}.`,
-  outsideProject: 'O terminal está fora da pasta do projeto: volte para ela (cd) antes de rodar comandos que gravam.'
+  outsideProject: 'O terminal está fora da pasta do projeto: volte para ela (cd) antes de rodar comandos que gravam.',
+  opaque: 'A trava não consegue saber o que este comando atinge (variável, substituição, sequência de chaves ou cd para destino desconhecido): reescreva com caminhos literais.'
 })
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
@@ -86,11 +87,11 @@ function protectedPath (path, ctx) {
 
 // ---------------------------------------------------------------------------
 // Leitura do comando de terminal. Não é um parser completo de shell: entende
-// aspas, escapes, $(...), crases, heredoc e os operadores de controle, o
-// bastante para achar as palavras e os comandos escondidos em substituições.
-// Na dúvida, a análise das palavras nega.
+// aspas, escapes, $(...), crases, heredoc, chaves, redirecionamentos, cd e os
+// operadores de controle. O que não entende, nega (MESSAGES.opaque).
 
 const MAX_DEPTH = 4
+const MAX_BRACE = 64
 const WILD = '\u0001' // expansão ($VAR, $(...), crase): qualquer texto
 const STAR = '\u0002' // curinga *
 const QMARK = '\u0003' // curinga ? ou [...]
@@ -140,21 +141,35 @@ function substitutionsIn (text) {
 }
 
 /**
- * Divide o comando em segmentos de palavras cruas (com aspas e expansões como
- * estão) e junta em `inner` os comandos de cada substituição.
+ * Divide o comando em segmentos: as palavras cruas (com aspas e expansões como
+ * estão) e os alvos de redirecionamento de escrita (>, >>, &>, 2>, >|), à parte.
+ * Junta em `inner` os comandos de cada substituição.
  * @param {string} s
- * @returns {{ segments: string[][], inner: string[] }}
+ * @returns {{ segments: { words: string[], redirs: string[] }[], inner: string[] }}
  */
 function parseShell (s) {
   const segments = []
   const inner = []
   const heredocs = []
   let words = []
+  let redirs = []
   let word = ''
   let has = false
   let quote = null
-  const endWord = () => { if (has) words.push(word); word = ''; has = false }
-  const endSegment = () => { endWord(); if (words.length) segments.push(words); words = [] }
+  let target = false // a próxima palavra é alvo de redirecionamento de escrita
+  const endWord = () => {
+    if (has) (target ? redirs : words).push(word)
+    if (has) target = false
+    word = ''
+    has = false
+  }
+  const endSegment = () => {
+    endWord()
+    if (words.length || redirs.length) segments.push({ words, redirs })
+    words = []
+    redirs = []
+    target = false
+  }
   const readHeredocs = pos => {
     let i = pos
     for (const doc of heredocs.splice(0)) {
@@ -196,13 +211,10 @@ function parseShell (s) {
     if (c === "'" || c === '"') { quote = c; word += c; has = true; i++; continue }
     if (c === ' ' || c === '\t' || c === '\r') { endWord(); i++; continue }
     if (c === '\n') { endSegment(); i = readHeredocs(i + 1); continue }
-    if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')' || c === '{' || c === '}') {
-      if ((c === '{' || c === '}') && has) { word += c; i++; continue }
-      endSegment(); i++; continue
-    }
-    if (c === '#' && !has) { while (i < s.length && s[i] !== '\n') i++; continue }
-    if (c === '<' || c === '>') {
-      endWord()
+    // Redirecionamento: [n]>, >>, >|, &>, &>>, [n]>&m, <, <&m.
+    if (c === '>' || c === '<' || (c === '&' && s[i + 1] === '>')) {
+      const fd = /^[0-9]+$/.test(word) && has ? word : null
+      if (fd !== null) { word = ''; has = false } else endWord()
       if (s.startsWith('<<<', i)) { i += 3; continue }
       if (s.startsWith('<<', i)) {
         const dash = s[i + 2] === '-'
@@ -212,13 +224,79 @@ function parseShell (s) {
         if (m) { heredocs.push({ tag: m[2], quoted: m[1] !== '', dash }); i = j + m[0].length; continue }
         i += 2; continue
       }
-      while (s[i] === '<' || s[i] === '>' || s[i] === '&') i++
+      let op = ''
+      while (s[i] === '<' || s[i] === '>' || s[i] === '&' || s[i] === '|') {
+        if (s[i] === '|' && !op.endsWith('>')) break
+        op += s[i]; i++
+      }
+      // Duplicação de descritor (2>&1, >&-): não grava arquivo.
+      if (/[<>]&$/.test(op) && /^[0-9-]/.test(s[i] ?? '')) { while (/[0-9-]/.test(s[i] ?? '')) i++; continue }
+      target = op.includes('>')
       continue
     }
+    if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') { endSegment(); i++; continue }
+    // Grupo { ...; }: "{" seguido de espaço, "}" no começo de palavra. Senão é chave de expansão.
+    if (c === '{' && !has && /[\s]/.test(s[i + 1] ?? ' ')) { endSegment(); i++; continue }
+    if (c === '}' && !has) { endSegment(); i++; continue }
+    if (c === '#' && !has) { while (i < s.length && s[i] !== '\n') i++; continue }
     word += c; has = true; i++
   }
   endSegment()
   return { segments, inner }
+}
+
+/** Corpo de `$(cat <<'TAG' ... TAG)`: texto conhecido, sem expansão. */
+function quotedHeredocBody (inner) {
+  const m = /^\s*cat\s*<<-?\s*(['"])([A-Za-z0-9_.-]+)\1[ \t]*\n([\s\S]*?)\n[ \t]*\2\s*$/.exec(inner)
+  return m ? m[3] : null
+}
+
+/**
+ * Expansão de chaves do shell ({a,b} e aninhadas), fora de aspas. Sequências
+ * ({1..3}) e excesso de alternativas viram expansão desconhecida.
+ * @returns {string[] | null} as palavras resultantes, ou null se opaca
+ */
+function expandBraces (raw) {
+  const out = []
+  const walk = (text, depth) => {
+    if (out.length > MAX_BRACE || depth > 8) return false
+    let quote = null
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]
+      if (quote) { if (c === quote) quote = null; else if (c === '\\' && quote === '"') i++; continue }
+      if (c === "'" || c === '"') { quote = c; continue }
+      if (c === '\\') { i++; continue }
+      if (c === '$' && text[i + 1] === '{') { const end = text.indexOf('}', i); if (end < 0) return true; i = end; continue }
+      if (c !== '{') continue
+      // acha o "}" correspondente e as vírgulas do primeiro nível
+      let level = 0
+      let q = null
+      const commas = []
+      let end = -1
+      for (let j = i; j < text.length; j++) {
+        const d = text[j]
+        if (q) { if (d === q) q = null; else if (d === '\\' && q === '"') j++; continue }
+        if (d === "'" || d === '"') { q = d; continue }
+        if (d === '\\') { j++; continue }
+        if (d === '{') level++
+        else if (d === '}' && --level === 0) { end = j; break } else if (d === ',' && level === 1) commas.push(j)
+      }
+      if (end < 0) continue
+      const body = text.slice(i + 1, end)
+      if (commas.length === 0) {
+        if (/^[^,]*\.\.[^,]*$/.test(body) && !/[\s'"]/.test(body)) return false // {1..3}
+        continue
+      }
+      const parts = []
+      let from = i + 1
+      for (const k of [...commas, end]) { parts.push(text.slice(from, k)); from = k + 1 }
+      for (const part of parts) if (!walk(text.slice(0, i) + part + text.slice(end + 1), depth + 1)) return false
+      return true
+    }
+    out.push(text)
+    return true
+  }
+  return walk(raw, 0) && out.length <= MAX_BRACE ? out : null
 }
 
 /**
@@ -236,7 +314,14 @@ function wordPattern (raw, home) {
       const rest = raw.slice(i + 1)
       const home$ = /^(HOME\b|\{HOME\})/.exec(rest)
       if (home$ && home) { out += home; i += home$[0].length; continue }
-      if (rest.startsWith('(')) { out += WILD; opaque = true; i = balancedEnd(raw, i + 1) - 1; continue }
+      if (rest.startsWith('(')) {
+        const end = balancedEnd(raw, i + 1)
+        const body = quotedHeredocBody(raw.slice(i + 2, end - 1))
+        if (body !== null) out += body
+        else { out += WILD; opaque = true }
+        i = end - 1
+        continue
+      }
       if (rest.startsWith('{')) { const end = raw.indexOf('}', i); out += WILD; opaque = true; i = end < 0 ? raw.length : end; continue }
       const name = /^([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])/.exec(rest)
       if (name) { out += WILD; opaque = true; i += name[0].length; continue }
@@ -266,6 +351,7 @@ function wordPattern (raw, home) {
 
 const literal = (raw, home) => wordPattern(raw, home).text
 const hasMarker = text => /[\u0001-\u0003]/.test(text)
+const hasWild = text => text.includes(WILD)
 
 function markerRegex (text) {
   let source = ''
@@ -275,6 +361,12 @@ function markerRegex (text) {
     else source += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
   }
   return new RegExp(`^${source}$`, 'i')
+}
+
+/** Arquivos de settings que a trava protege (do projeto, das áreas e do usuário). */
+function settingsFiles (ctx) {
+  return [...demandRoots(ctx), ctx.home].filter(Boolean)
+    .flatMap(base => ['settings.json', 'settings.local.json'].map(name => resolvePath(base, `.claude/${name}`)))
 }
 
 /** Caminhos que representam o que é protegido, para testar um padrão com curingas. */
@@ -288,39 +380,6 @@ function protectedSamples (ctx, candidate) {
   return dirs.flatMap(dir => [dir, `${dir}/${sample}`, `${dir}/config.json`, `${dir}/settings.json`, `${dir}/settings.local.json`])
 }
 
-/** Mensagem para uma palavra do comando que aponta para algo protegido, ou null. */
-function wordProtected (raw, bases, ctx) {
-  const { text, opaque } = wordPattern(raw, ctx.home)
-  const candidates = [text]
-  const eq = text.indexOf('=')
-  if (eq > 0) candidates.push(text.slice(eq + 1))
-  for (const candidate of candidates) {
-    if (candidate === '') continue
-    if (!opaque || !hasMarker(candidate)) {
-      for (const base of bases) {
-        const message = protectedPath(resolvePath(base, candidate), ctx)
-        if (message) return opaque ? MESSAGES.demandsViaPluginOnly : message
-      }
-      continue
-    }
-    // Começa por expansão: o começo do caminho é desconhecido. Só decide se
-    // sobra algum texto literal depois dela.
-    if (candidate.startsWith(WILD)) {
-      if (!/[^\u0001-\u0003/]/.test(candidate)) continue
-      const tail = candidate.replace(/^\u0001+/, '').replace(/^\/+/, '')
-      const starts = [...bases, ...demandRoots(ctx), ctx.home, ctx.pluginDir, '/'].filter(Boolean)
-      for (const start of starts) {
-        if (patternHits(resolvePath(start, tail), ctx)) return MESSAGES.demandsViaPluginOnly
-      }
-      continue
-    }
-    for (const base of bases) {
-      if (patternHits(resolvePath(base, candidate), ctx)) return MESSAGES.demandsViaPluginOnly
-    }
-  }
-  return null
-}
-
 /** Se um caminho absoluto, talvez com curingas, pode cair em algo protegido. */
 function patternHits (full, ctx) {
   if (!hasMarker(full)) return protectedPath(full, ctx) !== null
@@ -328,22 +387,102 @@ function patternHits (full, ctx) {
   return protectedSamples(ctx, full).some(p => re.test(p))
 }
 
-/** Comando git do segmento: pasta base (-C), opções globais, subcomando e argumentos. */
-function gitInfo (words, cwd, home) {
+/**
+ * Mensagem quando o caminho contém algo protegido ou está dentro dele: pasta
+ * de demands/ (ou acima dela), pasta do plugin (ou acima), settings*.json (ou
+ * a pasta .claude e acima). Para comandos que apagam, movem ou reescrevem.
+ */
+export function containsProtected (path, ctx) {
+  const inner = protectedPath(path, ctx)
+  if (inner) return inner
+  for (const root of demandRoots(ctx)) if (inside(resolvePath(root, 'demands'), path)) return MESSAGES.demandsViaPluginOnly
+  if (ctx.pluginDir && inside(resolvePath('/', ctx.pluginDir), path)) return MESSAGES.plugin
+  if (settingsFiles(ctx).some(file => inside(file, path))) return MESSAGES.plugin
+  return null
+}
+
+/**
+ * Mensagem para uma palavra do comando que aponta para algo protegido, ou
+ * que a trava não consegue avaliar (expansão desconhecida), ou null.
+ * @param {(path: string, ctx: object) => string | null} judge protectedPath ou containsProtected
+ */
+function wordProtected (raw, bases, ctx, judge = protectedPath) {
+  const alternatives = expandBraces(raw)
+  if (alternatives === null) return MESSAGES.opaque
+  for (const alt of alternatives) {
+    const message = alternativeProtected(alt, bases, ctx, judge, alternatives.length > 1)
+    if (message) return message
+  }
+  return null
+}
+
+function alternativeProtected (raw, bases, ctx, judge, fromBraces) {
+  const { text, opaque } = wordPattern(raw, ctx.home)
+  const candidates = [text]
+  const eq = text.indexOf('=')
+  if (eq > 0) candidates.push(text.slice(eq + 1))
+  for (const candidate of candidates) {
+    if (candidate === '') continue
+    if (!hasMarker(candidate)) {
+      for (const base of bases) {
+        const message = judge(resolvePath(base, candidate), ctx)
+        if (message) return opaque || fromBraces ? MESSAGES.demandsViaPluginOnly : message
+      }
+      continue
+    }
+    // Começa por expansão: o começo do caminho é desconhecido.
+    if (candidate.startsWith(WILD)) {
+      const tail = candidate.replace(/^\u0001+/, '').replace(/^\/+/, '')
+      const starts = [...bases, ...demandRoots(ctx), ctx.home, ctx.pluginDir, '/'].filter(Boolean)
+      if (tail !== '' && starts.some(start => patternHits(resolvePath(start, tail), ctx))) return MESSAGES.demandsViaPluginOnly
+      return MESSAGES.opaque
+    }
+    for (const base of bases) {
+      if (patternHits(resolvePath(base, candidate), ctx)) return MESSAGES.demandsViaPluginOnly
+    }
+    // Curinga sozinho é avaliado pelo padrão; variável e substituição, não dá.
+    if (hasWild(candidate)) return MESSAGES.opaque
+  }
+  return null
+}
+
+/** Pula atribuições de variável no começo do segmento (A=1 B=2 cmd). */
+function commandStart (words, home) {
   let k = 0
   while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(literal(words[k], home))) k++
-  if (literal(words[k] ?? '', home) !== 'git') return null
+  return k
+}
+
+/** Comando git do segmento: pasta base (-C), opções globais, subcomando e argumentos. */
+function gitInfo (words, cwd, home) {
+  const k0 = commandStart(words, home)
+  if (literal(words[k0] ?? '', home) !== 'git') return null
   let base = cwd
+  let unknownBase = false
+  let alias = false
   const globals = []
-  k++
+  let k = k0 + 1
   while (k < words.length && literal(words[k], home).startsWith('-')) {
-    const w = literal(words[k], home)
+    const { text: w, opaque } = wordPattern(words[k], home)
     globals.push(w)
-    if (w === '-C') { base = resolvePath(base, literal(words[k + 1] ?? '', home)); k += 2; continue }
-    if (w === '-c') { k += 2; continue }
+    if (w === '-C' || /^-C./.test(w)) {
+      const value = w === '-C' ? wordPattern(words[k + 1] ?? '', home) : { text: w.slice(2), opaque }
+      if (value.opaque || hasMarker(value.text)) unknownBase = true
+      else base = resolvePath(base, value.text)
+      k += w === '-C' ? 2 : 1
+      continue
+    }
+    if (w === '-c' || /^-c./.test(w)) {
+      const value = w === '-c' ? literal(words[k + 1] ?? '', home) : w.slice(2)
+      if (/^alias\./i.test(value)) alias = true
+      k += w === '-c' ? 2 : 1
+      continue
+    }
+    if (/^--(git-dir|work-tree|namespace|exec-path)\b/.test(w)) unknownBase = true
+    if (/^--(git-dir|work-tree|namespace)$/.test(w)) k++
     k++
   }
-  return { base, globals, prefixed: words[0] !== undefined && literal(words[0], home) !== 'git', sub: literal(words[k] ?? '', home), args: words.slice(k + 1) }
+  return { base, unknownBase, alias, globals, prefixed: k0 > 0, sub: literal(words[k] ?? '', home), args: words.slice(k + 1) }
 }
 
 // Opções que mudam de repositório ou executam outro programa.
@@ -351,7 +490,8 @@ const GIT_RISKY = /^(-c|-C|--exec|--receive-pack|--upload-pack|--template|--git-
 
 /**
  * `git add`, `git commit` e `git push` sem opções de risco não mudam o conteúdo
- * do arquivo citado: o agente commita a demanda junto com o código.
+ * do arquivo citado: o agente commita a demanda junto com o código. Os
+ * redirecionamentos do segmento são analisados à parte, sempre.
  */
 function isPlainGitRecord (g, home) {
   return g !== null && !g.prefixed && g.globals.length === 0 && ['add', 'commit', 'push'].includes(g.sub) &&
@@ -369,116 +509,167 @@ function operands (args, withValue, home) {
   return out
 }
 
-/** Se o comando git pode desfazer ou apagar arquivos de demands/. */
-function gitHitsDemands (g, ctx) {
-  const hits = raw => {
-    const { text, opaque } = wordPattern(raw, ctx.home)
-    if (opaque) return true
-    const path = resolvePath(g.base, text)
-    return demandRoots(ctx).some(root => {
-      const d = resolvePath(root, 'demands')
-      return inside(path, d) || inside(d, path)
-    })
+// Subcomandos que reescrevem ou apagam arquivos da árvore de trabalho.
+const GIT_REWRITES = new Set(['stash', 'checkout', 'restore', 'switch', 'clean', 'reset', 'rm', 'mv', 'read-tree', 'checkout-index', 'apply'])
+
+/** Mensagem se o comando git pode desfazer ou apagar algo protegido, ou null. */
+function gitHitsProtected (g, ctx) {
+  if (g.alias) return MESSAGES.demandsViaPluginOnly // subcomando desconhecido
+  if (!GIT_REWRITES.has(g.sub)) return null
+  if (g.unknownBase) return MESSAGES.demandsViaPluginOnly
+  const home = ctx.home
+  const hit = raw => {
+    const { text, opaque } = wordPattern(raw, home)
+    // Pathspec mágico (:/, :(top), :!x) e expansões: não dá para saber o alvo.
+    if (opaque || hasMarker(text) || text.startsWith(':') || expandBraces(raw)?.length !== 1) return MESSAGES.demandsViaPluginOnly
+    return containsProtected(resolvePath(g.base, text), ctx)
   }
+  const first = list => { for (const raw of list) { const m = hit(raw); if (m) return m } return null }
   const args = g.args
-  const dd = args.findIndex(a => literal(a, ctx.home) === '--')
+  const lits = args.map(a => literal(a, home))
+  if (lits.some(w => w.startsWith('--pathspec-from-file'))) return MESSAGES.demandsViaPluginOnly
+  const dd = lits.indexOf('--')
   const after = dd >= 0 ? args.slice(dd + 1) : null
+  const all = MESSAGES.demandsViaPluginOnly
   switch (g.sub) {
-    case 'stash': {
-      if (['list', 'show', 'drop', 'clear'].includes(literal(args[0] ?? '', ctx.home))) return false
-      return after === null || after.length === 0 || after.some(hits)
-    }
-    case 'checkout': {
-      if (after !== null) return after.length === 0 || after.some(hits)
-      if (args.some(a => ['-f', '--force'].includes(literal(a, ctx.home)))) return true
-      return operands(args, ['-b', '-B', '--orphan'], ctx.home).some(hits)
-    }
+    case 'stash':
+      if (['list', 'show', 'drop', 'clear'].includes(lits[0] ?? '')) return null
+      return after === null || after.length === 0 ? all : first(after)
+    case 'checkout':
+      if (after !== null) return after.length === 0 ? all : first(after)
+      if (lits.some(w => ['-f', '--force', '--merge', '-m'].includes(w))) return all
+      return first(operands(args, ['-b', '-B', '--orphan'], home))
+    case 'switch':
+      return lits.some(w => ['-f', '--force', '--discard-changes', '--merge', '-m'].includes(w)) ? all : null
     case 'restore': {
-      const paths = after ?? operands(args, ['-s', '--source'], ctx.home)
-      return paths.length === 0 || paths.some(hits)
+      const paths = after ?? operands(args, ['-s', '--source'], home)
+      return paths.length === 0 ? all : first(paths)
     }
     case 'clean': {
-      const paths = after ?? operands(args, ['-e', '--exclude'], ctx.home)
-      return paths.length === 0 || paths.some(hits)
+      const paths = after ?? operands(args, ['-e', '--exclude'], home)
+      return paths.length === 0 ? all : first(paths)
     }
-    case 'reset': {
-      if (args.some(a => /^--(hard|merge|keep)$/.test(literal(a, ctx.home)))) return true
-      return (after ?? operands(args, [], ctx.home)).some(hits)
-    }
+    case 'reset':
+      if (lits.some(w => /^--(hard|merge|keep)$/.test(w))) return all
+      return first(after ?? operands(args, [], home))
+    case 'rm':
+    case 'mv':
+      return first(after ?? operands(args, [], home))
+    case 'read-tree':
+      return lits.some(w => w === '-u' || w === '--reset') ? all : null
+    case 'checkout-index':
+      return lits.some(w => ['-a', '--all', '-f', '--force'].includes(w)) ? all : first(operands(args, ['--prefix'], home))
+    case 'apply':
+      return all // o patch diz o que muda; a trava não lê o patch
     default:
-      return false
+      return null
   }
-}
-
-/** Se o caminho é uma pasta que contém demands/ (a raiz, a worktree ou acima delas). */
-function containsDemands (raw, base, ctx) {
-  const { text, opaque } = wordPattern(raw, ctx.home)
-  if (opaque) return false // curingas e expansões já passam por wordProtected
-  const path = resolvePath(base, text)
-  return demandRoots(ctx).some(root => inside(resolvePath(root, 'demands'), path))
 }
 
 /**
- * Comando destrutivo cujo alvo contém demands/: rm, mv (origem ou destino),
- * find com -delete ou -exec rm, rsync com --delete (destino).
+ * Comando destrutivo cujo alvo contém algo protegido: rm, mv (origem ou
+ * destino), find com -delete ou -exec rm, rsync com --delete (destino).
  */
-function destroysDemands (words, ctx) {
-  let k = 0
-  while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(literal(words[k], ctx.home))) k++
+function destroysProtected (words, bases, ctx) {
+  const k = commandStart(words, ctx.home)
   const name = baseOf(literal(words[k] ?? '', ctx.home))
   const args = words.slice(k + 1)
   const lits = args.map(a => literal(a, ctx.home))
-  const hit = raw => containsDemands(raw, ctx.cwd, ctx)
-  if (name === 'rm' || name === 'mv') return operands(args, ['-t', '--target-directory', '-S', '--suffix'], ctx.home).some(hit)
+  const hit = list => { for (const raw of list) { const m = wordProtected(raw, bases, ctx, containsProtected); if (m) return m } return null }
+  if (name === 'rm' || name === 'mv') return hit(operands(args, ['-t', '--target-directory', '-S', '--suffix'], ctx.home))
   if (name === 'find') {
     const deletes = lits.includes('-delete') || lits.some((w, i) => ['-exec', '-execdir', '-ok', '-okdir'].includes(w) && /(^|\/)rm$/.test(lits[i + 1] ?? ''))
-    if (!deletes) return false
+    if (!deletes) return null
     const roots = []
     for (const raw of args) {
       const w = literal(raw, ctx.home)
       if (w.startsWith('-') || w === '(' || w === '!') break
       roots.push(raw)
     }
-    return (roots.length ? roots : ['.']).some(hit)
+    return hit(roots.length ? roots : ['.'])
   }
   if (name === 'rsync') {
-    if (!lits.some(w => w.startsWith('--delete') || w === '--remove-source-files')) return false
+    if (!lits.some(w => w.startsWith('--delete') || w === '--remove-source-files')) return null
     const targets = operands(args, ['-e', '--rsh', '--exclude', '--include', '--filter', '-f'], ctx.home)
-    return targets.length > 0 && hit(targets[targets.length - 1])
+    return targets.length ? hit([targets[targets.length - 1]]) : null
   }
-  return false
+  return null
 }
 
-/** Mensagem para um comando que cita ou atinge algo protegido, ou null. */
-function citedProtected (command, ctx, depth = 0) {
-  if (depth > MAX_DEPTH) return MESSAGES.demandsViaPluginOnly
+/**
+ * Pastas em que o segmento pode rodar depois de um cd: a análise acompanha
+ * cada cd somando a nova pasta às possíveis (subshells e grupos incluídos, por
+ * excesso). Destino que não dá para saber (variável, cd -) é negado.
+ * @returns {string | null} mensagem de negação, ou null
+ */
+function followCd (words, bases, ctx) {
+  const k = commandStart(words, ctx.home)
+  const name = literal(words[k] ?? '', ctx.home)
+  if (name !== 'cd' && name !== 'pushd') return null
+  const args = words.slice(k + 1).filter(raw => !/^-[LPe@]+$/.test(literal(raw, ctx.home)))
+  if (args.length === 0) {
+    if (!ctx.home) return MESSAGES.opaque
+    bases.add(ctx.home)
+    return null
+  }
+  const { text, opaque } = wordPattern(args[0], ctx.home)
+  if (opaque || hasMarker(text) || text === '-' || /^[+-][0-9]+$/.test(text) || expandBraces(args[0])?.length !== 1) return MESSAGES.opaque
+  for (const base of [...bases]) bases.add(resolvePath(base, text))
+  return null
+}
+
+/**
+ * Analisa o comando: devolve a mensagem de negação (ou null) e as pastas em
+ * que ele pode rodar (para a regra da área de trabalho).
+ */
+function analyzeCommand (command, ctx, bases = new Set([ctx.cwd]), depth = 0) {
+  if (depth > MAX_DEPTH) return MESSAGES.opaque
   const { segments, inner } = parseShell(command)
-  for (const words of segments) {
-    if (destroysDemands(words, ctx)) return MESSAGES.demandsViaPluginOnly
+  // Comandos escondidos em substituições primeiro: a mensagem fica mais específica.
+  for (const cmd of inner) {
+    const message = analyzeCommand(cmd, ctx, bases, depth + 1)
+    if (message) return message
+  }
+  for (const { words, redirs } of segments) {
+    const list = [...bases]
+    // Redirecionamento de escrita: sempre, também na exceção do git.
+    for (const raw of redirs) {
+      const { text } = wordPattern(raw, ctx.home)
+      if (text === '/dev/null' || text === '/dev/stdout' || text === '/dev/stderr') continue
+      const message = wordProtected(raw, list, ctx)
+      if (message) return message
+    }
+    const cd = followCd(words, bases, ctx)
+    if (cd) return cd
+    const destroyed = destroysProtected(words, list, ctx)
+    if (destroyed) return destroyed
     const g = gitInfo(words, ctx.cwd, ctx.home)
-    if (g && gitHitsDemands(g, ctx)) return MESSAGES.demandsViaPluginOnly
+    if (g) {
+      for (const base of list) {
+        const gb = gitInfo(words, base, ctx.home)
+        const message = gitHitsProtected(gb, ctx)
+        if (message) return message
+      }
+    }
     if (isPlainGitRecord(g, ctx.home)) continue
-    const bases = g && g.base !== ctx.cwd ? [ctx.cwd, g.base] : [ctx.cwd]
+    const wordBases = g && !g.unknownBase ? [...new Set([...list, ...list.map(b => gitInfo(words, b, ctx.home).base)])] : list
     for (const raw of words) {
-      const message = wordProtected(raw, bases, ctx)
+      const message = wordProtected(raw, wordBases, ctx)
       if (message) return message
       // Texto entre aspas com cara de comando (sh -c "...", --receive-pack='...').
+      // O corpo de um heredoc com aspas é texto, não comando.
       const text = literal(raw, ctx.home)
-      if (/[\s;|&<>`]|\$\(/.test(text) && text !== command) {
-        const nested = citedProtected(text, ctx, depth + 1)
+      if (/[\s;|&<>`]|\$\(/.test(text) && text !== command && !/\$\(\s*cat\s*<<-?\s*['"]/.test(raw)) {
+        const nested = analyzeCommand(text, ctx, bases, depth + 1)
         if (nested) return nested
       }
     }
-  }
-  for (const cmd of inner) {
-    const message = citedProtected(cmd, ctx, depth + 1)
-    if (message) return message
   }
   return null
 }
 
 function isCommitOrPush (command, ctx) {
-  return parseShell(command).segments.some(words => {
+  return parseShell(command).segments.some(({ words }) => {
     const g = gitInfo(words, ctx.cwd, ctx.home)
     return g !== null && (g.sub === 'commit' || g.sub === 'push')
   })
@@ -526,12 +717,14 @@ export function decideLock (e) {
   if (e.tool === 'Bash' || typeof e.command === 'string') {
     const command = typeof e.command === 'string' ? e.command : ''
     const readOnly = command !== '' && isReadOnly(command)
+    const bases = new Set([ctx.cwd])
     if (!readOnly && command !== '') {
-      const message = citedProtected(command, ctx)
+      const message = analyzeCommand(command, ctx, bases)
       if (message) return { deny: message }
     }
-    if (!readOnly && !isInsideWorkArea(ctx.cwd, e)) {
-      return { deny: `${MESSAGES.outsideProject} Pasta atual: ${ctx.cwd}; projeto: ${e.root}.` }
+    const outside = [...bases].find(base => !isInsideWorkArea(base, e))
+    if (!readOnly && outside !== undefined) {
+      return { deny: `${MESSAGES.outsideProject} Pasta atual: ${outside}; projeto: ${e.root}.` }
     }
     if (hasActive || readOnly) return { allow: true }
     return { deny: isCommitOrPush(command, ctx) ? MESSAGES.commitWithoutDemand : MESSAGES.noDemand }
