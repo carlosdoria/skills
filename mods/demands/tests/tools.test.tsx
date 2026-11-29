@@ -544,27 +544,67 @@ test('achado 10: push que falha fecha a trava em S e deixa as cópias coerentes'
   expect(res.isError).toBe(true)
   expect(res.text).toContain('git push -u origin HEAD')
   expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('done')
-  expect(r.exists('demands/D-K3F9X2.md')).toBe(false) // S devolvida ao HEAD (nunca commitada lá)
+  // S fica Concluída e sem commit até a conclusão terminar: a trava fecha e a retomada sabe que falta.
+  expect((await r.demand('D-K3F9X2')).state).toBe('done')
   expect((await edits($, `${W}/src/a.ts`)).deny).toContain('/demands-next')
 })
 
-test('achado 10: chamar complete de novo retoma o envio sem perguntar', async ($, on) => {
-  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'push', gitFailsTimes: 1, answers: ['Concluir'] })
+test('achado 10 / N6: chamar complete de novo pede aprovação, envia e restaura S', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'push', gitFailsTimes: 1, answers: ['Concluir', 'Enviar'] })
   expect((await call($, 'complete', { id: 'D-K3F9X2', pr: PR })).isError).toBe(true)
   const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
   expect(again.isError).toBeUndefined()
   expect(again.text).toContain('retomada')
-  expect(r.questions).toHaveLength(1)
+  expect(r.questions[1]?.question).toBe(`Retomar a conclusão da D-K3F9X2: enviar demands/D-K3F9X2.md na worktree ${W} e devolver ${S} ao HEAD?`)
   expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'commit')).toHaveLength(1)
   expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'push')).toHaveLength(2)
+  expect(r.exists('demands/D-K3F9X2.md')).toBe(false) // S devolvida ao HEAD (nunca commitada lá)
 })
 
 test('achado 10: commit que falha é refeito na retomada', async ($, on) => {
-  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'commit', gitFailsTimes: 1, answers: ['Concluir'] })
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'commit', gitFailsTimes: 1, answers: ['Concluir', 'Enviar'] })
   expect((await call($, 'complete', { id: 'D-K3F9X2', pr: PR })).isError).toBe(true)
   const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
   expect(again.isError).toBeUndefined()
   expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'commit')).toHaveLength(2)
+})
+
+test('N6: retomada recusada fica sem push', async ($, on) => {
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'push', gitFailsTimes: 1, answers: ['Concluir', 'Agora não'] })
+  await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(again.text).toContain('sem aprovação')
+  expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'push')).toHaveLength(1)
+})
+
+test('N6: retomada confere o config antes de aprovar sozinha', async ($, on) => {
+  const r = await setup(on, { ...AT_S, autoApprove: true, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'push', gitFailsTimes: 1 })
+  await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  // o config de S muda à revelia entre a falha e a retomada
+  r.changeConfig(S, 'modified')
+  const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(again.isError).toBe(true)
+  expect(again.text).toContain('o config das demandas mudou fora do plugin')
+  expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'push')).toHaveLength(1)
+})
+
+test('N6: demanda concluída há tempo não é enviada de novo', async ($, on) => {
+  const old = demandIn('done', { branch: 'feat/csv', pr: PR })
+  const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [old], demandsAt: { [W]: [old] }, answers: [] })
+  r.markCommitted(`${S}/demands/D-K3F9X2.md`) // a cópia de S é a do HEAD (merge e pull já feitos)
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBe(true)
+  expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(false)
+  expect(r.questions).toHaveLength(0)
+})
+
+test('N6: retomada a partir de uma sessão aberta em W restaura S', async ($, on) => {
+  const done = { ...demandIn('done', { branch: 'feat/csv', pr: PR }), doing_by: null }
+  const r = await setup(on, { sessionRoot: W, cwd: W, toplevel: S, worktrees: { [W]: 'feat/csv' }, demands: [done], demandsAt: { [S]: [done] }, answers: ['Enviar'] })
+  const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
+  expect(res.isError).toBeUndefined()
+  expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(true)
+  expect(r.fs.files.has(`${S}/demands/D-K3F9X2.md`)).toBe(false)
 })
 
 test('achado 10: falha ao gravar a cópia de W não deixa S em Fazendo', async ($, on) => {

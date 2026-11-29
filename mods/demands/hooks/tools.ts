@@ -406,27 +406,37 @@ async function complete ($: EngineInterface, ctx: Ctx, input: Input): Promise<An
   if (after.worktree !== worktree) refuse(`a worktree de ${d.id} mudou durante a aprovação; peça de novo`)
 
   // Concluída nas duas cópias antes de qualquer git: a trava fecha em S e em W
-  // mesmo que o envio falhe. Depois: commit e push em W; S volta ao HEAD.
+  // mesmo que o envio falhe. Depois: commit e push em W; S volta ao HEAD só
+  // quando o envio deu certo (a cópia Concluída sem commit em S marca que a
+  // conclusão não terminou, para a retomada).
   const done = transition(after.d, 'done', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx), pr })
   const session = d.doing_by?.folder ?? null
   await writeCopies($, done, [worktree, ...(session ? [session] : [])])
-  return finishComplete($, done, worktree, session, pr, false)
+  return finishComplete($, done, worktree, session && session !== worktree ? [session] : [], pr, false)
 }
 
 /**
- * Envia a demanda já Concluída em W (commit só dela e push) e devolve S ao
- * HEAD. Idempotente: na retomada, só commita se o arquivo ainda tem mudança.
+ * Envia a demanda já Concluída em W (commit só dela e push) e, se deu certo,
+ * devolve as pastas da sessão ao HEAD. Idempotente: na retomada, só commita se
+ * o arquivo ainda tem mudança.
  */
-async function finishComplete ($: EngineInterface, done: Demand, worktree: string, session: string | null, pr: string, resumed: boolean): Promise<Answer> {
+async function finishComplete ($: EngineInterface, done: Demand, worktree: string, sessions: string[], pr: string, resumed: boolean): Promise<Answer> {
   const file = `demands/${done.id}.md`
-  const problems: string[] = []
   const sent = await sendDemand($, worktree, file, done.id, done.branch as string)
-  if (sent !== null) problems.push(`${sent} Peça ao usuário para commitar e enviar ${file} à mão em ${worktree}, ou chame mcp__demands__complete de novo para retomar: o agente não consegue pelo terminal, a trava está fechada.`)
-  if (session && session !== worktree) {
+  if (sent !== null) {
+    return {
+      isError: true,
+      result: null,
+      text: `${done.id} está Concluída em ${worktree} (a trava já fechou), mas: ${sent} ` +
+        `Peça ao usuário para commitar e enviar ${file} à mão em ${worktree}, ou chame mcp__demands__complete de novo para retomar: o agente não consegue pelo terminal.`
+    }
+  }
+  const problems: string[] = []
+  for (const session of sessions) {
     const restored = await restoreSession($, session, file)
     if (restored !== null) problems.push(restored)
   }
-  if (problems.length) return { isError: true, result: null, text: `${done.id} está Concluída em ${worktree} (a trava já fechou), mas: ${problems.join(' ')}` }
+  if (problems.length) return { isError: true, result: null, text: `${done.id} foi concluída e enviada em ${worktree}, mas: ${problems.join(' ')}` }
   const how = resumed ? 'Conclusão retomada: ' : ''
   return ok(`${how}Concluída: ${done.id}, com o PR ${pr}. ${file} foi commitado e enviado na worktree ${worktree}.`, { ...summary(done), worktree })
 }
@@ -463,22 +473,41 @@ async function restoreSession ($: EngineInterface, session: string, file: string
 }
 
 /**
- * Retomada do complete: a cópia desta sessão não está em Fazendo, mas há uma
- * worktree com a demanda Concluída por esta máquina (envio que falhou antes).
- * Termina o envio sem nova aprovação: a Concluída já foi aprovada.
+ * Retomada do complete: a cópia desta sessão não está em Fazendo, há uma
+ * worktree com a demanda Concluída por esta máquina e outra pasta (S) ainda
+ * com a cópia Concluída sem commit (a conclusão não terminou: o envio falhou).
+ * Confere o config em S e W, pede aprovação (ou usa a automática) e termina o
+ * envio; S volta ao HEAD. Demanda concluída e já integrada não é reenviada.
  */
 async function resumeComplete ($: EngineInterface, ctx: Ctx, id: string, pr: string): Promise<Answer | null> {
   const fs = fsFromMod($)
+  const file = `demands/${id}.md`
   const here = await ctx.store.read(id).catch(() => null)
   if (here !== null && here.state === 'doing') return null
   const me = await ctx.identity()
-  for (const w of await worktreeList($, ctx.root)) {
+  const trees = await worktreeList($, ctx.root)
+  const copyAt = (root: string) => createStorage({ root, fs }).read(id).catch(() => null)
+  for (const w of trees) {
     if (w.branch === null) continue
-    const copy = await createStorage({ root: w.path, fs }).read(id).catch(() => null)
+    const copy = await copyAt(w.path)
     if (copy === null || copy.state !== 'done' || copy.branch !== w.branch) continue
     if (copy.history.at(-1)?.machine !== me.machine) continue
-    const session = here !== null && w.path !== ctx.root && ['doing', 'done'].includes(here.state) ? ctx.root : null
-    return finishComplete($, copy, w.path, session, copy.pr ?? pr, true)
+    // Conclusão que não terminou: outra pasta (S) ainda com a cópia Concluída sem commit.
+    const pending: string[] = []
+    for (const s of trees) {
+      if (s.path === w.path) continue
+      const other = await copyAt(s.path)
+      if (other === null || other.state !== 'done' || other.branch !== copy.branch) continue
+      const status = await git($, ['git', 'status', '--porcelain', '--', file], s.path)
+      if (status.exitCode === 0 && status.stdout.trim() !== '') pending.push(s.path)
+    }
+    if (pending.length === 0) continue
+    await refuseIfConfigChanged($, [w.path, ...pending])
+    const store = createStorage({ root: pending[0] as string, fs })
+    const answer = await requestApproval($, { store, demand: copy, autoApprove: ctx.autoApprove },
+      `Retomar a conclusão da ${id}: enviar ${file} na worktree ${w.path} e devolver ${pending.join(', ')} ao HEAD?`, ['Enviar', 'Agora não'])
+    if (answer !== 'Enviar') return noApproval(id)
+    return finishComplete($, copy, w.path, pending, copy.pr ?? pr, true)
   }
   return null
 }

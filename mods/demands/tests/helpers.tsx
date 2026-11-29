@@ -164,7 +164,8 @@ function world (on: On, options: Options) {
   const committed = new Set<string>()
   let gitFailures = 0
   let writeFailures = 0
-  const changeAt = (dir: string | null) => (dir !== null ? options.configChangeAt?.[dir] : undefined) ?? options.configChange
+  const configChanges: Record<string, 'modified' | 'untracked'> = { ...(options.configChangeAt ?? {}) }
+  const changeAt = (dir: string | null) => (dir !== null ? configChanges[dir] : undefined) ?? options.configChange
   /** Pasta (cwd) de cada processo rodado, na mesma ordem de `runs`. */
   const runCwds: Array<string | undefined> = []
   const spawns: string[][] = []
@@ -289,7 +290,10 @@ function world (on: On, options: Options) {
     }
     if (argv[0] === 'git' && argv[1] === 'status' && argv[2] === '--porcelain' && argv[3] === '--') {
       const f = argv[4] ?? ''
-      return ok(committed.has(`${dir}/${f}`) || !fs.files.has(`${dir}/${f}`) ? '' : ` M ${f}\n`)
+      const path = `${here ?? dir}/${f}`
+      const head = (options.tracked ?? {})[f.replace(/^demands\//, '')]
+      const clean = committed.has(path) || !fs.files.has(path) || (head !== undefined && fs.files.get(path) === head)
+      return ok(clean ? '' : ` M ${f}\n`)
     }
     if (line === 'git show --name-only --format= HEAD') return ok((options.commitFiles ?? lastCommit).join('\n') + '\n')
     return fail(`comando não simulado: ${line}`)
@@ -350,6 +354,10 @@ function world (on: On, options: Options) {
     staged () { return [...index] },
     /** Arquivos que entraram no último commit simulado. */
     lastCommitFiles () { return [...lastCommit] },
+    /** Muda o config de uma raiz fora do plugin, no meio do teste. */
+    changeConfig (root: string, kind: 'modified' | 'untracked') { configChanges[root] = kind },
+    /** Marca um arquivo como igual ao HEAD (sem mudança para o git status). */
+    markCommitted (path: string) { committed.add(path) },
     exists (rel: string) { return fs.files.has(`${root}/${rel}`) }
   }
   return self
