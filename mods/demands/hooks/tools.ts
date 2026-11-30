@@ -17,15 +17,49 @@ export const CONFIG_CHANGED = 'o config das demandas mudou fora do plugin; só o
 export const LABELS: Record<State, string> = { created: 'Criada', planned: 'Planejada', todo: 'To-do', doing: 'Fazendo', done: 'Concluída' }
 
 type Input = Record<string, unknown>
-type Answer = { result: Record<string, unknown>, text: string } | { isError: true, result: null, text: string }
+/**
+ * A resposta do hook à própria ferramenta, no contrato do engine: `{ result }`
+ * ou `{ deny }` (o modelo lê o texto como erro). O output schema de uma
+ * ferramenta mcp__ aceita texto (ou blocos de conteúdo), não um objeto: por
+ * isso os dados vão no texto, legíveis.
+ */
+type Answer = { result: string } | { deny: string }
 
 class Refusal extends Error {}
 
-const ok = (text: string, result: Record<string, unknown> = {}): Answer => ({ result: { ...result, message: text }, text })
+const ok = (text: string, data: Record<string, unknown> = {}): Answer => ({ result: render(text, data) })
+const fail = (text: string): Answer => ({ deny: text })
 const refuse = (text: string): never => { throw new Refusal(text) }
 const noApproval = (id: string): Answer => ok(`${id}: sem aprovação; nada mudou.`, { id, approved: false })
 const now = () => new Date().toISOString()
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+/** O texto que o modelo lê: a mensagem e, depois de uma linha em branco, os dados. */
+function render (text: string, data: Record<string, unknown>): string {
+  const lines = fields(data, '')
+  return lines.length ? `${text}\n\n${lines.join('\n')}` : text
+}
+
+/** Um campo por linha (`chave: valor`); lista com `- `, texto de várias linhas recuado abaixo da chave. */
+function fields (data: Record<string, unknown>, pad: string): string[] {
+  const out: string[] = []
+  for (const [key, value] of Object.entries(data)) {
+    if (value === undefined) continue
+    if (Array.isArray(value)) {
+      out.push(`${pad}${key}:${value.length ? '' : ' (nenhum)'}`)
+      for (const item of value) {
+        const [first = '', ...rest] = isRecord(item) ? fields(item, `${pad}    `) : [String(item)]
+        out.push(`${pad}  - ${first.trimStart()}`, ...rest)
+      }
+    } else if (typeof value === 'string' && value.includes('\n')) {
+      out.push(`${pad}${key}:`, ...value.split('\n').map(line => `${pad}  ${line}`))
+    } else {
+      out.push(`${pad}${key}: ${isRecord(value) ? JSON.stringify(value) : String(value)}`)
+    }
+  }
+  return out
+}
 
 function requireText (input: Input, key: string): string {
   const value = str(input[key]).trim()
@@ -217,7 +251,7 @@ async function startWork ($: EngineInterface, ctx: Ctx, todo: Demand, branch: st
   if (added.exitCode !== 0) {
     await ctx.store.write(todo)
     const detail = (added.stderr.trim() || added.stdout.trim()).split('\n').slice(-2).join(' ')
-    return { isError: true, result: null, text: `${todo.id} ficou em To-do: não deu para criar a worktree ${worktree} (${detail}).` }
+    return fail(`${todo.id} ficou em To-do: não deu para criar a worktree ${worktree} (${detail}).`)
   }
   const doing = { ...transition(todo, 'doing', { identity: await ctx.identity(), now: now(), approved: approvedAs(ctx) }), branch }
   try {
@@ -230,12 +264,10 @@ async function startWork ($: EngineInterface, ctx: Ctx, todo: Demand, branch: st
     } catch (again) {
       back = ` Também não deu para voltar ${ctx.root} para To-do (${again instanceof Error ? again.message : String(again)}).`
     }
-    return {
-      isError: true,
-      result: null,
-      text: `A worktree ${worktree} foi criada, mas ${err instanceof Error ? err.message : String(err)}.${back} ` +
+    return fail(
+      `A worktree ${worktree} foi criada, mas ${err instanceof Error ? err.message : String(err)}.${back} ` +
         `Confira as pastas e chame o execute de novo: ele retoma na worktree ${worktree} (branch ${branch}).`
-    }
+    )
   }
   return started(doing, worktree)
 }
@@ -424,19 +456,17 @@ async function finishComplete ($: EngineInterface, done: Demand, worktree: strin
   const file = `demands/${done.id}.md`
   const sent = await sendDemand($, worktree, file, done.id, done.branch as string)
   if (sent !== null) {
-    return {
-      isError: true,
-      result: null,
-      text: `${done.id} está Concluída em ${worktree} (a trava já fechou), mas: ${sent} ` +
+    return fail(
+      `${done.id} está Concluída em ${worktree} (a trava já fechou), mas: ${sent} ` +
         `Peça ao usuário para commitar e enviar ${file} à mão em ${worktree}, ou chame mcp__demands__complete de novo para retomar: o agente não consegue pelo terminal.`
-    }
+    )
   }
   const problems: string[] = []
   for (const session of sessions) {
     const restored = await restoreSession($, session, file)
     if (restored !== null) problems.push(restored)
   }
-  if (problems.length) return { isError: true, result: null, text: `${done.id} foi concluída e enviada em ${worktree}, mas: ${problems.join(' ')}` }
+  if (problems.length) return fail(`${done.id} foi concluída e enviada em ${worktree}, mas: ${problems.join(' ')}`)
   const how = resumed ? 'Conclusão retomada: ' : ''
   return ok(`${how}Concluída: ${done.id}, com o PR ${pr}. ${file} foi commitado e enviado na worktree ${worktree}.`, { ...summary(done), worktree })
 }
@@ -622,7 +652,13 @@ async function serialized<T> (key: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Atende uma chamada `mcp__demands__<name>`; recusas e falhas viram erro da ferramenta. */
+/** Recusa (Refusal) vai como está; falha inesperada ganha o prefixo "demands:". */
+function denial (err: unknown): Answer {
+  const text = err instanceof Error ? err.message : String(err)
+  return fail(err instanceof Refusal ? text : `demands: ${text}`)
+}
+
+/** Atende uma chamada `mcp__demands__<name>`; recusas e falhas viram `{ deny }`. */
 export async function serveTool ($: EngineInterface, e: Input & { tool: string }): Promise<Answer> {
   const name = e.tool.replace(/^mcp__demands__/, '')
   try {
@@ -630,8 +666,7 @@ export async function serveTool ($: EngineInterface, e: Input & { tool: string }
     if (name !== 'list') return await serialized(ctx.root, () => dispatch($, ctx, name, e))
     return await list($, ctx)
   } catch (err) {
-    const text = err instanceof Error ? err.message : String(err)
-    return { isError: true, result: null, text: err instanceof Refusal ? text : `demands: ${text}` }
+    return denial(err)
   }
 }
 
@@ -648,8 +683,7 @@ async function dispatch ($: EngineInterface, ctx: Ctx, name: string, e: Input & 
       default: return refuse(`ferramenta desconhecida: ${e.tool}`)
     }
   } catch (err) {
-    const text = err instanceof Error ? err.message : String(err)
-    return { isError: true, result: null, text: err instanceof Refusal ? text : `demands: ${text}` }
+    return denial(err)
   }
 }
 
@@ -666,7 +700,6 @@ export async function declareTools ($: EngineInterface) {
 }
 
 export function registerTools (on: On) {
-  on('tool.call', { tool: /^mcp__demands__(list|create|plan|ask|save_plan|execute|complete|pause)$/ }, async ($, e) =>
-    serveTool($, e as unknown as Input & { tool: string }) as never
-  ).catch(() => ({ isError: true, result: null, text: 'demands: a ferramenta falhou.' }) as never)
+  on('tool.call', { tool: /^mcp__demands__(list|create|plan|ask|save_plan|execute|complete|pause)$/ }, async ($, e) => serveTool($, e))
+    .catch(() => ({ deny: 'demands: a ferramenta falhou.' }))
 }
