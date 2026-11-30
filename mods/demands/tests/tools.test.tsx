@@ -4,13 +4,34 @@ import { DISMISS, demandIn, fullPlan, readPlan, setup, sha256Hex, withPlan, type
 const MINE = { who: 'voce', machine: 'mac-a', folder: '/p' }
 const PR = 'https://github.com/x/y/pull/1'
 
-type Res = { result: any, text: string, isError?: boolean }
+/** A resposta lida: o texto de `result` ou de `deny`, e se foi recusa. */
+type Res = { text: string, denied?: true }
+
+/**
+ * A resposta segue o contrato que a sessão real valida: `{ result: string }`
+ * (o output schema de uma ferramenta mcp__ não aceita objeto) ou `{ deny: string }`;
+ * nada de `text`, `isError`, `ref` ou `isReadOnly`, que são só do core.
+ */
+function contract (raw: Record<string, unknown>): Res {
+  if ('deny' in raw) {
+    expect(Object.keys(raw)).toEqual(['deny'])
+    expect(typeof raw.deny).toBe('string')
+    return { text: raw.deny as string, denied: true }
+  }
+  expect(Object.keys(raw)).toEqual(['result'])
+  expect(typeof raw.result).toBe('string')
+  return { text: raw.result as string }
+}
+
 const call = async ($: any, name: string, input: Record<string, unknown>): Promise<Res> =>
-  $.tool.call({ tool: `mcp__demands__${name}`, ...input } as never)
+  contract(await $.tool.call({ tool: `mcp__demands__${name}`, ...input } as never))
+
+/** Valor de um campo de primeiro nível dos dados (`chave: valor` no começo da linha). */
+const field = (res: Res, key: string) => res.text.match(new RegExp(`^${key}: (.*)$`, 'm'))?.[1]
 
 async function created ($: any) {
-  const { result } = await call($, 'create', { title: 'CSV', idea: 'exportar' })
-  return result as { id: string }
+  const res = await call($, 'create', { title: 'CSV', idea: 'exportar' })
+  return { id: field(res, 'id') as string }
 }
 async function planning ($: any) {
   const d = await created($)
@@ -31,7 +52,7 @@ const states = async (r: World, id: string) => (await r.demand(id)).history.map(
 
 test('fluxo completo no modo padrão grava histórico e hash', async ($, on) => {
   const r = await setup(on, { answers: ['Pode planejar', 'Aprovar e executar', 'Concluir'] })
-  const { result: d } = await call($, 'create', { title: 'CSV', idea: 'exportar' })
+  const d = await created($)
   await call($, 'plan', { id: d.id })
   expect((await r.demand(d.id)).planning).toBe(true)
   await call($, 'save_plan', { id: d.id, plan: fullPlan() })
@@ -41,7 +62,7 @@ test('fluxo completo no modo padrão grava histórico e hash', async ($, on) => 
   expect((await r.demand(d.id)).doing_by).toEqual(MINE)
   expect((await r.demand(d.id)).approved_prompt).toBe(sha256Hex(fullPlan().executionPrompt))
   const done = await call($, 'complete', { id: d.id, pr: PR })
-  expect(done.isError).toBeUndefined()
+  expect(done.denied).toBeUndefined()
   const wt = await r.demandAt('/p-feat-csv', d.id)
   expect(wt.history.map(h => h.to)).toEqual(['created', 'planned', 'todo', 'doing', 'done'])
   expect(wt.pr).toBe(PR)
@@ -98,7 +119,7 @@ test('salvar_plano incompleto devolve os problemas', async ($, on) => {
   const r = await setup(on, { answers: ['Pode planejar'] })
   const d = await planning($)
   const res = await call($, 'save_plan', { id: d.id, plan: { ...fullPlan(), steps: '' } })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('Steps')
   expect((await r.demand(d.id)).state).toBe('created')
 })
@@ -107,7 +128,7 @@ test('salvar_plano sem aprovação para planejar é recusado', async ($, on) => 
   const r = await setup(on)
   const d = await created($)
   const res = await call($, 'save_plan', { id: d.id, plan: fullPlan() })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('Peça aprovação com mcp__demands__plan antes de salvar o plano.')
   expect((await r.demand(d.id)).state).toBe('created')
 })
@@ -154,7 +175,7 @@ test('executar em To-do recusa se já há outra demanda ativa', async ($, on) =>
   const todo = demandIn('todo', { id: 'D-BBBBBB' })
   const r = await setup(on, { demands: [other, todo], answers: [] })
   const res = await call($, 'execute', { id: 'D-BBBBBB' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('D-AAAAAA já está em Fazendo')
   expect(r.questions).toHaveLength(0)
 })
@@ -162,7 +183,7 @@ test('executar em To-do recusa se já há outra demanda ativa', async ($, on) =>
 test('concluir sem PR é recusado sem perguntar', async ($, on) => {
   const r = await setup(on, { worktrees: { '/p-feat-csv': 'feat/csv' }, demands: [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })], demandsAt: { '/p-feat-csv': [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })] } })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: ' ' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('link do PR')
   expect(r.questions).toHaveLength(0)
 })
@@ -170,14 +191,14 @@ test('concluir sem PR é recusado sem perguntar', async ($, on) => {
 test('concluir demanda em Fazendo por outra máquina é recusado', async ($, on) => {
   await setup(on, { demands: [demandIn('doing', { doing_by: { ...MINE, machine: 'mac-b' } })] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('outra máquina ou pasta')
 })
 
 test('push que falha deixa Concluída e pede o envio à mão', async ($, on) => {
   const r = await setup(on, { worktrees: { '/p-feat-csv': 'feat/csv' }, demands: [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })], demandsAt: { '/p-feat-csv': [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })] }, answers: ['Concluir'], gitFails: 'push' })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('git push -u origin HEAD')
   expect(res.text).toContain('demands/D-K3F9X2.md à mão')
   expect((await r.demandAt('/p-feat-csv', 'D-K3F9X2')).state).toBe('done')
@@ -193,7 +214,7 @@ test('commit que falha não tenta o push', async ($, on) => {
 test('modo automático conclui e envia sem perguntar', async ($, on) => {
   const r = await setup(on, { autoApprove: true, worktrees: { '/p-feat-csv': 'feat/csv' }, demands: [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })], demandsAt: { '/p-feat-csv': [demandIn('doing', { doing_by: { ...MINE }, branch: 'feat/csv' })] } })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBeUndefined()
+  expect(res.denied).toBeUndefined()
   expect(r.questions).toHaveLength(0)
   expect(r.runs.filter(argv => argv[0] === 'git' && ['add', 'commit', 'push'].includes(argv[1] ?? '')).map(argv => argv[1])).toEqual(['add', 'commit', 'push'])
 })
@@ -217,7 +238,8 @@ test('perguntar grava P e R', async ($, on) => {
   const r = await setup(on, { answers: ['Sim'] })
   const d = await created($)
   const res = await call($, 'ask', { id: d.id, question: 'Incluir cabeçalho?', options: ['Sim', 'Não'] })
-  expect(res.result).toMatchObject({ id: d.id, answer: 'Sim' })
+  expect(field(res, 'id')).toBe(d.id)
+  expect(field(res, 'answer')).toBe('Sim')
   expect((await r.demand(d.id)).sections['Questions and answers']).toContain('- **P:** Incluir cabeçalho?\n  **R:** Sim')
   expect(r.notifications).toHaveLength(1)
   expect((await r.demand(d.id)).awaiting).toBe(null)
@@ -234,16 +256,17 @@ test('perguntar com uma opção só é recusado', async ($, on) => {
   await setup(on)
   const d = await created($)
   const res = await call($, 'ask', { id: d.id, question: 'Ok?', options: ['Sim'] })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
 })
 
 test('listar mostra demandas e arquivos com erro sem quebrar', async ($, on) => {
   // Review Focus 2 (lado do list): arquivo com cabeçalho inválido vira erro reportado.
   await setup(on, { demands: [demandIn('todo')], extras: { 'D-ZZZZZZ.md': 'lixo' } })
   const res = await call($, 'list', {})
-  expect(res.isError).toBeUndefined()
-  expect(res.result.demands.map((d: any) => [d.id, d.state])).toEqual([['D-K3F9X2', 'todo']])
-  expect(res.result.errors[0].file).toBe('D-ZZZZZZ.md')
+  expect(res.denied).toBeUndefined()
+  expect(res.text).toContain('demands:\n  - id: D-K3F9X2\n    title: ')
+  expect(res.text).toContain('\n    state: todo\n')
+  expect(res.text).toContain('errors:\n  - file: D-ZZZZZZ.md\n    error: ')
   expect(res.text).toContain('D-ZZZZZZ.md')
 })
 
@@ -259,13 +282,13 @@ test('ferramentas num projeto sem config avisam para iniciar', async ($, on) => 
   await setup(on, { withoutConfig: true })
   const res = await call($, 'list', {})
   expect(res.text).toContain('/demands-init')
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
 })
 
 test('id inválido vira erro da ferramenta, sem lançar', async ($, on) => {
   await setup(on)
   const res = await call($, 'plan', { id: '../config' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('id inválido')
 })
 
@@ -295,7 +318,7 @@ test('execute recusa se o config mudou fora do plugin', async ($, on) => {
   // Item 3d da revisão: defesa em profundidade contra config alterado à revelia.
   const r = await setup(on, { demands: [demandIn('todo')], configChange: 'modified', answers: [] })
   const res = await call($, 'execute', { id: 'D-K3F9X2' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('o config das demandas mudou fora do plugin; só o usuário edita')
   expect(r.questions).toHaveLength(0)
   expect((await r.demand('D-K3F9X2')).state).toBe('todo')
@@ -304,7 +327,7 @@ test('execute recusa se o config mudou fora do plugin', async ($, on) => {
 test('complete recusa se o config não está no HEAD', async ($, on) => {
   const r = await setup(on, { demands: [demandIn('doing', { doing_by: { ...MINE } })], configChange: 'untracked', answers: [] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('o config das demandas mudou fora do plugin')
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
 })
@@ -314,7 +337,7 @@ for (const autoApprove of [false, true]) {
     // Item 6 da revisão: o pause confere o dono como o complete.
     const r = await setup(on, { autoApprove, demands: [demandIn('doing', { doing_by: { ...MINE, machine: 'mac-b' } })], answers: ['Pausar'] })
     const res = await call($, 'pause', { id: 'D-K3F9X2' })
-    expect(res.isError).toBe(true)
+    expect(res.denied).toBe(true)
     expect(res.text).toContain('outra máquina ou pasta')
     expect(r.questions).toHaveLength(0)
     expect((await r.demand('D-K3F9X2')).state).toBe('doing')
@@ -332,14 +355,14 @@ const worktreeRuns = (r: World) => r.runs.map((argv, i) => [argv, r.runCwds[i]] 
 test('execute em To-do cria a worktree irmã num repositório comum', async ($, on) => {
   const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], answers: ['Executar'] })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(res.isError).toBeUndefined()
+  expect(res.denied).toBeUndefined()
   expect(r.questions[0]?.question).toBe(`Executar a D-K3F9X2 agora? Vou criar a worktree ${W} na branch feat/csv.`)
   expect(worktreeRuns(r)).toEqual([[['git', 'worktree', 'add', W, '-b', 'feat/csv'], S]])
   const d = await r.demand('D-K3F9X2')
   expect(d).toMatchObject({ state: 'doing', branch: 'feat/csv', doing_by: OWNER })
   expect(await r.demandAt(W, 'D-K3F9X2')).toEqual(d)
   expect(res.text).toContain(`trabalhe em ${W}: edite por caminho absoluto ou rode os comandos com cd '${W}'`)
-  expect(res.result.worktree).toBe(W)
+  expect(field(res, 'worktree')).toBe(W)
 })
 
 test('execute no padrão bare + worktree cria a pasta irmã com o nome da branch', async ($, on) => {
@@ -368,7 +391,7 @@ for (const [name, opts, branch, expected] of [
   test(`execute recusa ${name} antes de mudar a demanda`, async ($, on) => {
     const r = await setup(on, { ...AT_S, ...opts, demands: [demandIn('todo')], answers: [] })
     const res = await call($, 'execute', { id: 'D-K3F9X2', ...(branch ? { branch } : {}) })
-    expect(res.isError).toBe(true)
+    expect(res.denied).toBe(true)
     expect(res.text).toContain(expected)
     expect(r.questions).toHaveLength(0)
     expect(worktreeRuns(r)).toHaveLength(0)
@@ -382,7 +405,7 @@ test('complete commita e envia em W e devolve S ao HEAD (rastreado)', async ($, 
   const head = '---\nHEAD\n---\n'
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, tracked: { 'D-K3F9X2.md': head }, answers: ['Concluir'] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBeUndefined()
+  expect(res.denied).toBeUndefined()
   const git = r.runs.map((argv, i) => [argv, r.runCwds[i]] as const).filter(([argv]) => argv[0] === 'git' && ['add', 'commit', 'push', 'checkout'].includes(argv[1] ?? ''))
   expect(git).toEqual([
     [['git', 'add', 'demands/D-K3F9X2.md'], W],
@@ -397,7 +420,7 @@ test('complete commita e envia em W e devolve S ao HEAD (rastreado)', async ($, 
 test('complete apaga a cópia de S quando a demanda nunca foi commitada lá', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, answers: ['Concluir'] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBeUndefined()
+  expect(res.denied).toBeUndefined()
   expect(r.runs.some(argv => argv.join(' ') === `rm -f -- ${S}/demands/D-K3F9X2.md`)).toBe(true)
   expect(r.exists('demands/D-K3F9X2.md')).toBe(false)
   expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('done')
@@ -406,7 +429,7 @@ test('complete apaga a cópia de S quando a demanda nunca foi commitada lá', as
 test('complete recusa sem a worktree da branch', async ($, on) => {
   const r = await setup(on, { ...AT_S, demands: [doingAt()], answers: [] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('worktree')
   expect(r.questions).toHaveLength(0)
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
@@ -415,7 +438,7 @@ test('complete recusa sem a worktree da branch', async ($, on) => {
 test('complete recusa com a worktree na branch padrão', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'main' }, demands: [demandIn('doing', { doing_by: OWNER, branch: 'main' })], answers: [] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('branch padrão')
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
 })
@@ -433,7 +456,7 @@ test('modo automático cria a worktree e conclui sem perguntar', async ($, on) =
   await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
   expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('doing')
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBeUndefined()
+  expect(res.denied).toBeUndefined()
   expect(r.questions).toHaveLength(0)
   expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('done')
 })
@@ -442,15 +465,17 @@ test('listar traz o Prompt de execução das demandas com plano', async ($, on) 
   // O /demands-next manda ler o prompt aprovado pelo list.
   await setup(on, { demands: [demandIn('todo'), demandIn('created', { id: 'D-CCCCC1' })] })
   const res = await call($, 'list', {})
-  const byId = Object.fromEntries(res.result.demands.map((d: any) => [d.id, d]))
-  expect(byId['D-K3F9X2'].executionPrompt).toBe(fullPlan().executionPrompt)
-  expect(byId['D-CCCCC1'].executionPrompt).toBeUndefined()
+  // Cada demanda é um item `- id: ...`; o prompt vem inteiro, recuado abaixo de executionPrompt.
+  const byId = Object.fromEntries(res.text.split('\n  - ').slice(1).map(item => [item.match(/^id: (\S+)/)?.[1], item]))
+  expect(byId['D-K3F9X2']).toContain(`executionPrompt:\n${fullPlan().executionPrompt.split('\n').map(l => `      ${l}`).join('\n')}`)
+  expect(byId['D-CCCCC1']).toBeDefined()
+  expect(byId['D-CCCCC1']).not.toContain('executionPrompt')
 })
 
 test('achado 7: complete commita só o arquivo da demanda, mesmo com outros staged', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, staged: ['src/segredo.ts'], answers: ['Concluir'] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBeUndefined()
+  expect(res.denied).toBeUndefined()
   const commit = r.runs.find(argv => argv[0] === 'git' && argv[1] === 'commit')
   expect(commit).toEqual(['git', 'commit', '--only', '-m', 'docs: demanda D-K3F9X2 concluída', '--', 'demands/D-K3F9X2.md'])
   expect(r.runs.some(argv => argv.join(' ') === 'git show --name-only --format= HEAD')).toBe(true)
@@ -476,7 +501,7 @@ test('achado 15: o índice simulado leva tudo que está staged num commit sem --
 test('achado 7: commit com outros arquivos não é enviado', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, commitFiles: ['demands/D-K3F9X2.md', 'src/segredo.ts'], answers: ['Concluir'] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('src/segredo.ts')
   expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(false)
 })
@@ -486,7 +511,7 @@ test('achado 9: sessão aberta em W não inicia outra demanda', async ($, on) =>
   const todo = demandIn('todo', { id: 'D-BBBBBB' })
   const r = await setup(on, { sessionRoot: W, cwd: W, toplevel: S, worktrees: { [W]: 'feat/csv' }, demands: [doing, todo], answers: [] })
   const res = await call($, 'execute', { id: 'D-BBBBBB', branch: 'feat/outra' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('D-K3F9X2 já está em Fazendo')
   expect(r.questions).toHaveLength(0)
 })
@@ -499,7 +524,7 @@ test('achado 8: duas execuções ao mesmo tempo deixam só uma em Fazendo', asyn
   ])
   const states = [(await r.demand('D-AAAAAA')).state, (await r.demand('D-BBBBBB')).state].sort()
   expect(states).toEqual(['doing', 'todo'])
-  expect([a.isError, b.isError].filter(Boolean)).toHaveLength(1)
+  expect([a.denied, b.denied].filter(Boolean)).toHaveLength(1)
   expect([a.text, b.text].join(' ')).toContain('já está em Fazendo')
 })
 
@@ -515,7 +540,7 @@ test('achado 8: prompt alterado durante o diálogo impede a execução', async (
     }
   })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('prompt mudou')
   expect((await r.demand('D-K3F9X2')).state).toBe('todo')
   expect(worktreeRuns(r)).toHaveLength(0)
@@ -531,7 +556,7 @@ test('achado 8: W trocada para a main durante o diálogo do complete não envia'
     onAsk: w => { w.worktrees[W] = 'main' }
   })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(r.runs.some(argv => argv[0] === 'git' && ['commit', 'push'].includes(argv[1] ?? ''))).toBe(false)
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
 })
@@ -541,7 +566,7 @@ const edits = ($: any, path: string) => $.tool.call({ tool: 'Edit', file_path: p
 test('achado 10: push que falha fecha a trava em S e deixa as cópias coerentes', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'push', answers: ['Concluir'] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('git push -u origin HEAD')
   expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('done')
   // S fica Concluída e sem commit até a conclusão terminar: a trava fecha e a retomada sabe que falta.
@@ -551,9 +576,9 @@ test('achado 10: push que falha fecha a trava em S e deixa as cópias coerentes'
 
 test('achado 10 / N6: chamar complete de novo pede aprovação, envia e restaura S', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'push', gitFailsTimes: 1, answers: ['Concluir', 'Enviar'] })
-  expect((await call($, 'complete', { id: 'D-K3F9X2', pr: PR })).isError).toBe(true)
+  expect((await call($, 'complete', { id: 'D-K3F9X2', pr: PR })).denied).toBe(true)
   const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(again.isError).toBeUndefined()
+  expect(again.denied).toBeUndefined()
   expect(again.text).toContain('retomada')
   expect(r.questions[1]?.question).toBe(`Retomar a conclusão da D-K3F9X2: enviar demands/D-K3F9X2.md na worktree ${W} e devolver ${S} ao HEAD?`)
   expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'commit')).toHaveLength(1)
@@ -563,9 +588,9 @@ test('achado 10 / N6: chamar complete de novo pede aprovação, envia e restaura
 
 test('achado 10: commit que falha é refeito na retomada', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, gitFails: 'commit', gitFailsTimes: 1, answers: ['Concluir', 'Enviar'] })
-  expect((await call($, 'complete', { id: 'D-K3F9X2', pr: PR })).isError).toBe(true)
+  expect((await call($, 'complete', { id: 'D-K3F9X2', pr: PR })).denied).toBe(true)
   const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(again.isError).toBeUndefined()
+  expect(again.denied).toBeUndefined()
   expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'commit')).toHaveLength(2)
 })
 
@@ -583,7 +608,7 @@ test('N6: retomada confere o config antes de aprovar sozinha', async ($, on) => 
   // o config de S muda à revelia entre a falha e a retomada
   r.changeConfig(S, 'modified')
   const again = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(again.isError).toBe(true)
+  expect(again.denied).toBe(true)
   expect(again.text).toContain('o config das demandas mudou fora do plugin')
   expect(r.runs.filter(argv => argv[0] === 'git' && argv[1] === 'push')).toHaveLength(1)
 })
@@ -593,7 +618,7 @@ test('N6: demanda concluída há tempo não é enviada de novo', async ($, on) =
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [old], demandsAt: { [W]: [old] }, answers: [] })
   r.markCommitted(`${S}/demands/D-K3F9X2.md`) // a cópia de S é a do HEAD (merge e pull já feitos)
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(false)
   expect(r.questions).toHaveLength(0)
 })
@@ -602,7 +627,7 @@ test('N6: retomada a partir de uma sessão aberta em W restaura S', async ($, on
   const done = { ...demandIn('done', { branch: 'feat/csv', pr: PR }), doing_by: null }
   const r = await setup(on, { sessionRoot: W, cwd: W, toplevel: S, worktrees: { [W]: 'feat/csv' }, demands: [done], demandsAt: { [S]: [done] }, answers: ['Enviar'] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBeUndefined()
+  expect(res.denied).toBeUndefined()
   expect(r.runs.some(argv => argv[0] === 'git' && argv[1] === 'push')).toBe(true)
   expect(r.fs.files.has(`${S}/demands/D-K3F9X2.md`)).toBe(false)
 })
@@ -610,7 +635,7 @@ test('N6: retomada a partir de uma sessão aberta em W restaura S', async ($, on
 test('achado 10: falha ao gravar a cópia de W não deixa S em Fazendo', async ($, on) => {
   const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], failWritesUnder: W, answers: ['Executar'] })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect((await r.demand('D-K3F9X2')).state).toBe('todo')
   expect((await edits($, `${S}/src/a.ts`)).deny).toContain('/demands-next')
 })
@@ -621,19 +646,19 @@ test('achado 11: pause e execute retomam na worktree preservada', async ($, on) 
   await call($, 'pause', { id: 'D-K3F9X2' })
   expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('todo')
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(res.isError).toBeUndefined()
+  expect(res.denied).toBeUndefined()
   expect(r.questions[2]?.question).toBe(`Executar a D-K3F9X2 agora? Vou retomar na worktree ${W} (branch feat/csv).`)
   expect(worktreeRuns(r)).toHaveLength(1)
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
   expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('doing')
-  expect(res.result.worktree).toBe(W)
+  expect(field(res, 'worktree')).toBe(W)
 })
 
 test('achado 11: retomar com outra branch é recusado', async ($, on) => {
   const paused = demandIn('todo', { branch: 'feat/csv' })
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [paused], demandsAt: { [W]: [paused] }, answers: [] })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/outra' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('já tem a branch feat/csv')
   expect(r.questions).toHaveLength(0)
 })
@@ -643,7 +668,7 @@ test('achado 11: não retoma numa worktree cuja cópia diverge da demanda pausad
   const other = demandIn('done', { branch: 'feat/csv' })
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [paused], demandsAt: { [W]: [other] }, answers: [] })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('não tem a D-K3F9X2 pausada')
   expect((await r.demand('D-K3F9X2')).state).toBe('todo')
 })
@@ -651,10 +676,10 @@ test('achado 11: não retoma numa worktree cuja cópia diverge da demanda pausad
 test('N5: falha nas cópias depois de criar a worktree; a nova tentativa retoma', async ($, on) => {
   const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], failWritesUnder: W, failWritesTimes: 1, answers: ['Executar', 'Executar'] })
   const first = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(first.isError).toBe(true)
+  expect(first.denied).toBe(true)
   expect(await r.demand('D-K3F9X2')).toMatchObject({ state: 'todo', branch: 'feat/csv' })
   const again = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(again.isError).toBeUndefined()
+  expect(again.denied).toBeUndefined()
   expect(r.questions[1]?.question).toContain('Vou retomar na worktree')
   expect(worktreeRuns(r)).toHaveLength(1)
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
@@ -664,7 +689,7 @@ test('N5: falha nas cópias depois de criar a worktree; a nova tentativa retoma'
 test('N7: falha no desfazer das cópias é contada na mensagem', async ($, on) => {
   const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], failWritesUnder: W, failUndoUnder: S, answers: ['Executar'] })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('não deu para desfazer')
   expect(res.text).toContain(`${S}/demands/D-K3F9X2.md`)
   expect(res.text).not.toContain('nenhuma cópia mudou')
@@ -675,7 +700,7 @@ test('achado 11: branch registrada sem worktree é recusada', async ($, on) => {
   const paused = demandIn('todo', { branch: 'feat/csv' })
   const r = await setup(on, { ...AT_S, branches: ['feat/csv'], demands: [paused], answers: [] })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: 'feat/csv' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('não tem worktree')
   expect(worktreeRuns(r)).toHaveLength(0)
 })
@@ -683,7 +708,7 @@ test('achado 11: branch registrada sem worktree é recusada', async ($, on) => {
 test('achado 12: complete em S recusa config alterado em W', async ($, on) => {
   const r = await setup(on, { ...AT_S, worktrees: { [W]: 'feat/csv' }, demands: [doingAt()], demandsAt: { [W]: [doingAt()] }, configChangeAt: { [W]: 'modified' }, answers: [] })
   const res = await call($, 'complete', { id: 'D-K3F9X2', pr: PR })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('o config das demandas mudou fora do plugin')
   expect(r.questions).toHaveLength(0)
   expect((await r.demandAt(W, 'D-K3F9X2')).state).toBe('doing')
@@ -692,21 +717,21 @@ test('achado 12: complete em S recusa config alterado em W', async ($, on) => {
 test('achado 12: pause recusa config alterado antes de aprovar sozinho', async ($, on) => {
   const r = await setup(on, { autoApprove: true, configChange: 'modified', demands: [demandIn('doing', { doing_by: { ...MINE } })] })
   const res = await call($, 'pause', { id: 'D-K3F9X2' })
-  expect(res.isError).toBe(true)
+  expect(res.denied).toBe(true)
   expect(res.text).toContain('o config das demandas mudou fora do plugin')
   expect((await r.demand('D-K3F9X2')).state).toBe('doing')
 })
 
 test('achado 12: plan e save_plan recusam config alterado', async ($, on) => {
   const r = await setup(on, { autoApprove: true, configChange: 'modified' })
-  const { result: d } = await call($, 'create', { title: 'CSV', idea: 'exportar' })
+  const d = await created($)
   const planned = await call($, 'plan', { id: d.id })
-  expect(planned.isError).toBe(true)
+  expect(planned.denied).toBe(true)
   expect(planned.text).toContain('o config das demandas mudou fora do plugin')
   expect((await r.demand(d.id)).planning).toBe(false)
   await r.store.write({ ...(await r.demand(d.id)), planning: true })
   const saved = await call($, 'save_plan', { id: d.id, plan: fullPlan() })
-  expect(saved.isError).toBe(true)
+  expect(saved.denied).toBe(true)
   expect((await r.demand(d.id)).state).toBe('created')
 })
 
@@ -715,10 +740,52 @@ test('achado 13: a instrução de cd escapa a pasta para o shell', async ($, on)
   const wt = "/r/app-feat-x';touch${IFS}OWNED;#"
   const r = await setup(on, { ...AT_S, demands: [demandIn('todo')], answers: ['Executar'] })
   const res = await call($, 'execute', { id: 'D-K3F9X2', branch: evil })
-  expect(res.isError).toBeUndefined()
-  expect(res.result.worktree).toBe(wt)
+  expect(res.denied).toBeUndefined()
+  expect(field(res, 'worktree')).toBe(wt)
   const quoted = `'${wt.replace(/'/g, "'\\''")}'`
   expect(res.text).toContain(`cd ${quoted}`)
   expect(res.text).not.toContain(`cd '${wt}'`)
   expect(worktreeRuns(r)).toEqual([[['git', 'worktree', 'add', wt, '-b', evil], S]])
+})
+
+// ---------------------------------------------------------------------------
+// Contrato da resposta (a sessão real recusava `{ result: objeto, text }`): `call`
+// confere o formato em toda chamada; aqui, sucesso e recusa das 8 ferramentas.
+const TOOL_NAMES = ['list', 'create', 'plan', 'ask', 'save_plan', 'execute', 'complete', 'pause']
+
+test('as 8 ferramentas respondem { result } em texto, com os dados de hoje', async ($, on) => {
+  await setup(on, { ...AT_S, autoApprove: true, answers: ['Sim'] })
+  const answered: string[] = []
+  const ok = async (name: string, input: Record<string, unknown>) => {
+    const res = await call($, name, input)
+    expect(res.denied).toBeUndefined()
+    answered.push(name)
+    return res
+  }
+  const made = await ok('create', { title: 'CSV', idea: 'exportar' })
+  const id = field(made, 'id') as string
+  expect(made.text).toMatch(/^Criada D-[0-9A-Z]{6}: CSV\.\n\nid: D-/)
+  expect(field(made, 'state')).toBe('created')
+  await ok('plan', { id })
+  expect(field(await ok('ask', { id, question: 'Incluir cabeçalho?', options: ['Sim', 'Não'] }), 'answer')).toBe('Sim')
+  expect(field(await ok('save_plan', { id, plan: fullPlan() }), 'state')).toBe('planned')
+  const started = await ok('execute', { id, branch: 'feat/csv' })
+  expect([field(started, 'id'), field(started, 'state'), field(started, 'branch'), field(started, 'worktree')]).toEqual([id, 'doing', 'feat/csv', W])
+  expect(started.text).toContain(`executionPrompt:\n${fullPlan().executionPrompt.split('\n').map(l => `  ${l}`).join('\n')}`)
+  expect(field(started, 'doing_by')).toBe(JSON.stringify(OWNER))
+  expect((await ok('list', {})).text).toContain(`demands:\n  - id: ${id}\n`)
+  expect(field(await ok('pause', { id }), 'state')).toBe('todo')
+  await ok('execute', { id, branch: 'feat/csv' })
+  const done = await ok('complete', { id, pr: PR })
+  expect([field(done, 'state'), field(done, 'pr'), field(done, 'worktree')]).toEqual(['done', PR, W])
+  expect([...new Set(answered)].sort()).toEqual([...TOOL_NAMES].sort())
+})
+
+test('as 8 ferramentas recusam com { deny } em texto', async ($, on) => {
+  await setup(on, { withoutConfig: true })
+  for (const name of TOOL_NAMES) {
+    const res = await call($, name, { id: 'D-K3F9X2' })
+    expect(res.denied).toBe(true)
+    expect(res.text).toContain('/demands-init')
+  }
 })
