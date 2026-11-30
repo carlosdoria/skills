@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demandas</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="vendor/shoelace/themes/light.css">
+  <link rel="stylesheet" href="vendor/shoelace/themes/dark.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="vendor/marked/marked.umd.js" defer></script>
+  <script type="module" src="app.js"></script>
+  <script src="vendor/alpine/cdn.min.js" defer></script>
+</head>
+<body>
+  <div class="app" x-data="dashboard" x-cloak>
+    <header class="top">
+      <div class="top-title">
+        <h1 x-text="state.project || 'Demandas'">Demandas</h1>
+        <span class="branch" x-show="state.branch" :title="'branch atual: ' + state.branch">
+          <span class="branch-label">branch</span> <code x-text="state.branch"></code>
+        </span>
+        <span class="branch muted" x-show="loaded && !state.branch">fora do git</span>
+        <sl-badge variant="warning" pill x-show="state.autoApprove">modo automático</sl-badge>
+      </div>
+      <div class="top-status">
+        <span class="conn" :class="connected ? 'conn-on' : 'conn-off'" x-text="connected ? 'ao vivo' : 'reconectando…'"></span>
+        <span class="muted" x-show="state.updatedAt">atualizado às <span x-text="formatTime(state.updatedAt)"></span></span>
+      </div>
+    </header>
+
+    <template x-if="state.errors.length">
+      <sl-alert variant="warning" open class="errors">
+        <strong>Arquivos com erro em demands/:</strong>
+        <ul>
+          <template x-for="e in state.errors" :key="e.file">
+            <li><code x-text="e.file"></code>: <span x-text="e.error"></span></li>
+          </template>
+        </ul>
+      </sl-alert>
+    </template>
+
+    <p class="loading muted" x-show="!loaded && !loadError">Carregando…</p>
+    <p class="loading error-text" x-show="loadError" x-text="loadError"></p>
+
+    <main class="board" aria-label="Quadro de demandas">
+      <template x-for="col in columns" :key="col.state">
+        <section class="column" :class="'column-' + col.state" :aria-label="col.label">
+          <h2 class="column-title">
+            <span x-text="col.label"></span>
+            <span class="count" x-text="byState(col.state).length"></span>
+          </h2>
+          <div class="cards">
+            <template x-for="d in byState(col.state)" :key="d.id">
+              <button type="button" class="card" :class="{ 'card-awaiting': d.awaiting }" @click="open(d.id)">
+                <span class="card-id" x-text="d.id"></span>
+                <span class="card-title" x-text="d.title"></span>
+                <span class="card-badges">
+                  <sl-badge variant="danger" pill x-show="d.awaiting" :title="d.awaiting || ''">aguardando você</sl-badge>
+                  <sl-badge variant="primary" pill x-show="d.planning">planejando</sl-badge>
+                  <sl-badge variant="success" pill x-show="d.doing_by" x-text="doingText(d)"></sl-badge>
+                </span>
+                <span class="card-awaiting-text" x-show="d.awaiting" x-text="d.awaiting"></span>
+              </button>
+            </template>
+            <p class="empty muted" x-show="byState(col.state).length === 0">Nenhuma</p>
+          </div>
+        </section>
+      </template>
+    </main>
+
+    <section class="timeline" aria-label="Linha do tempo">
+      <h2>Linha do tempo</h2>
+      <p class="muted" x-show="loaded && timeline.length === 0">Nenhum evento ainda.</p>
+      <ol>
+        <template x-for="ev in timeline" :key="ev.key">
+          <li class="event">
+            <time :datetime="ev.at" x-text="formatDateTime(ev.at)"></time>
+            <button type="button" class="link" @click="open(ev.id)">
+              <span class="event-id" x-text="ev.id"></span> <span x-text="ev.title"></span>
+            </button>
+            <span class="event-move" x-text="moveText(ev)"></span>
+            <span class="muted" x-text="whoText(ev)"></span>
+            <span class="event-note" x-show="ev.note" x-text="ev.note"></span>
+          </li>
+        </template>
+      </ol>
+    </section>
+
+    <sl-drawer x-ref="drawer" class="detail" :label="selected ? selected.id + ' · ' + selected.title : 'Demanda'"
+               @sl-after-hide="if ($event.target === $refs.drawer) selectedId = null" style="--size: min(42rem, 100vw);">
+      <template x-if="selectedId && !selected">
+        <p class="muted">Esta demanda não está mais em demands/ neste checkout.</p>
+      </template>
+      <template x-if="selected">
+        <div class="detail-body">
+          <div class="detail-meta">
+            <sl-badge variant="neutral" pill x-text="stateLabel(selected.state)"></sl-badge>
+            <sl-badge variant="danger" pill x-show="selected.awaiting">aguardando você</sl-badge>
+            <sl-badge variant="primary" pill x-show="selected.planning">planejando</sl-badge>
+            <sl-badge variant="success" pill x-show="selected.doing_by" x-text="doingText(selected)"></sl-badge>
+          </div>
+          <p class="awaiting-box" x-show="selected.awaiting"><strong>Aguardando você:</strong> <span x-text="selected.awaiting"></span></p>
+          <dl class="facts">
+            <template x-if="selected.branch"><div><dt>Branch</dt><dd><code x-text="selected.branch"></code></dd></div></template>
+            <template x-if="selected.pr"><div><dt>PR</dt><dd>
+              <a x-show="isWebLink(selected.pr)" :href="isWebLink(selected.pr) ? selected.pr : null" target="_blank" rel="noopener noreferrer" x-text="selected.pr"></a>
+              <span x-show="!isWebLink(selected.pr)" x-text="selected.pr"></span>
+            </dd></div></template>
+          </dl>
+
+          <template x-for="sec in sectionsOf(selected)" :key="sec.key">
+            <section class="detail-section">
+              <h3 x-text="sec.label"></h3>
+              <div class="markdown" x-html="renderMarkdown(sec.text)"></div>
+            </section>
+          </template>
+
+          <section class="detail-section">
+            <h3>Histórico</h3>
+            <ol class="history">
+              <template x-for="(ev, i) in [...(selected.history || [])].reverse()" :key="i">
+                <li>
+                  <time :datetime="ev.at" x-text="formatDateTime(ev.at)"></time>
+                  <span class="event-move" x-text="moveText(ev)"></span>
+                  <span class="muted" x-text="whoText(ev)"></span>
+                  <span class="event-note" x-show="ev.note" x-text="ev.note"></span>
+                </li>
+              </template>
+            </ol>
+          </section>
+        </div>
+      </template>
+    </sl-drawer>
+  </div>
+</body>
+</html>

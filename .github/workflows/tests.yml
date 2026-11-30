@@ -20,7 +20,7 @@ jobs:
       - name: Sintaxe (bash -n)
         run: |
           set -e
-          for f in skills/*/scripts/*.sh skills/*/tests/*.sh hooks/*.sh hooks/tests/*.sh statusline/*.sh; do
+          for f in skills/*/scripts/*.sh skills/*/tests/*.sh hooks/*.sh hooks/tests/*.sh statusline/*.sh .githooks/pre-commit; do
             echo "bash -n $f"
             bash -n "$f"
           done
@@ -49,11 +49,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck -S warning skills/*/scripts/*.sh skills/*/tests/*.sh hooks/*.sh hooks/tests/*.sh statusline/*.sh
+        run: shellcheck -S warning skills/*/scripts/*.sh skills/*/tests/*.sh hooks/*.sh hooks/tests/*.sh statusline/*.sh .githooks/pre-commit
+
+  demands:
+    name: demands
+    # Testes de lib/ e do dashboard do mod demands (node --test, sem dependências).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: node --test
+        run: node --test "mods/demands/tests/*.test.mjs"
+
+  gitleaks:
+    name: gitleaks
+    # Procura segredos em todo o histórico. Termos proibidos ficam no pre-commit local,
+    # porque a lista deles no repositório público já seria o vazamento.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   plugins:
     name: plugins
-    # Valida manifesto, skills, agents e hooks dos dois plugins com a própria CLI do Claude Code.
+    # Valida manifesto, skills, agents e hooks do plugin e dos mods com a própria CLI do Claude Code.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,3 +91,5 @@ jobs:
         run: claude plugin validate .
       - name: Validar o mod prompt-rewriter
         run: claude plugin validate mods/prompt-rewriter
+      - name: Validar o mod demands
+        run: claude plugin validate mods/demands

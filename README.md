@@ -28,6 +28,7 @@ sem pedir permissão.
 | Mod | Descrição |
 | --- | --- |
 | [`prompt-rewriter`](mods/prompt-rewriter/hooks/register.tsx) | Botão **Prompt** acima da caixa de texto que reescreve o rascunho antes de enviar, com modo Auto e Desfazer. |
+| [`demands`](mods/demands/README.md) | Só deixa o agente alterar o projeto com uma demanda em Fazendo: ciclo Criada → Planejada → To-do → Fazendo → Concluída, aprovação a cada etapa, planejador só leitura, execução numa worktree e dashboard local. |
 
 ## Instalação
 
@@ -50,12 +51,12 @@ plugin: `/skills:pr-worktree`, `/skills:branch-diff-report` e
    ```json
    {
      "env": {
-       "CLAUDE_CODE_PLUGIN_DIRS": "~/repos/labs/skills/main:~/repos/labs/skills/main/mods/prompt-rewriter"
+       "CLAUDE_CODE_PLUGIN_DIRS": "~/repos/labs/skills/main:~/repos/labs/skills/main/mods/prompt-rewriter:~/repos/labs/skills/main/mods/demands"
      }
    }
    ```
 
-   O primeiro caminho carrega as skills; o segundo, o mod. Cada mod é um
+   O primeiro caminho carrega as skills; os outros, os mods. Cada mod é um
    plugin à parte e precisa do próprio caminho: deixe de fora o que não quiser.
 
 3. Abra uma nova sessão do Claude Code. A variável vale no app desktop, na
@@ -69,6 +70,22 @@ rm ~/.claude/skills/branch-diff-report ~/.claude/skills/plan-and-execute ~/.clau
 ```
 
 Se instalou via `curl | bash`, apague também o clone em `~/.claude/skills-src`.
+
+### Travas contra informação sensível
+
+O repositório é público. Uma vez por clone, ligue o pre-commit, que roda o
+detector de segredos e de termos proibidos nos arquivos staged (só precisa do
+Node):
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Os termos proibidos (nomes de clientes, empresas, domínios internos) ficam fora
+do repositório, um por linha, em `~/.config/skills/forbidden-terms.txt`. Linhas
+vazias e começadas por `#` são ignoradas. O mod `demands` usa a mesma lista
+para negar edições do agente neste repositório. O CI procura só segredos, com o
+gitleaks, porque a lista de termos no repositório público já seria o vazamento.
 
 ### Padrões pessoais (`CLAUDE.md`)
 
@@ -125,8 +142,8 @@ vêm da branch: o `--plugin-dir` prevalece (conferido no Claude Code 2.1.332).
 O app desktop e a extensão do VS Code não aceitam essa opção e sempre usam o
 checkout da variável.
 
-Para testar o mod de uma branch, aponte para a pasta dele:
-`claude --plugin-dir ~/repos/labs/skills/<worktree>/mods/prompt-rewriter`.
+Para testar um mod de uma branch, aponte para a pasta dele:
+`claude --plugin-dir ~/repos/labs/skills/<worktree>/mods/<mod>`.
 
 ## Estrutura
 
@@ -156,17 +173,29 @@ Para testar o mod de uma branch, aponte para a pasta dele:
 ├── statusline/
 │   └── statusline.sh
 ├── mods/
-│   └── prompt-rewriter/
+│   ├── prompt-rewriter/
+│   │   ├── .claude-plugin/plugin.json
+│   │   ├── hooks/
+│   │   ├── tests/
+│   │   └── types/
+│   └── demands/
 │       ├── .claude-plugin/plugin.json
-│       ├── hooks/
-│       ├── tests/
-│       └── types/
+│       ├── hooks/      travas, ferramentas e comandos
+│       ├── lib/        formato, estados, armazenamento e detectores
+│       ├── agents/     planejador
+│       ├── templates/  prompt de execução
+│       ├── dashboard/  servidor e tela
+│       ├── bin/        detector de sensíveis para o pre-commit
+│       └── tests/
 ├── docs/
-│   └── GUIA-SKILLS.md  guia de uso
+│   ├── GUIA-SKILLS.md  guia de uso
+│   └── demands/        desenho e plano do mod demands
 ├── claude/
 │   └── CLAUDE.md       padrões pessoais, importados pelo ~/.claude/CLAUDE.md
 ├── .claude-plugin/
 │   └── plugin.json     manifesto do plugin de skills
+├── .githooks/
+│   └── pre-commit      detector de segredos e termos proibidos
 └── .github/workflows/  CI
 ```
 
@@ -197,17 +226,21 @@ temporários; rode-os depois de alterar os scripts:
 O hook de confirmação tem os seus em `hooks/tests/run-tests.sh`: o que ele
 pega e o que deixa passar.
 
-Os testes do mod rodam com `claude plugin test mods/prompt-rewriter` e
-precisam do Claude Code instalado, por isso ficam fora do CI.
+Os testes dos mods rodam com `claude plugin test mods/<mod>` e precisam do
+Claude Code instalado, por isso ficam fora do CI. Os testes de `lib/`, do
+planejador e do dashboard do `demands` não precisam: rodam com
+`node --test "mods/demands/tests/*.test.mjs"`, também no CI.
 
 O workflow `.github/workflows/tests.yml` roda tudo em cada PR e a cada push na
 `main`, no macOS (Bash 3.2) e no Ubuntu. O job de `shellcheck` (`-S warning`)
-também precisa passar, e o job `plugins` instala o Claude Code e roda
-`claude plugin validate` nos dois plugins.
+também precisa passar, o job `demands` roda o `node --test` do mod, o
+`gitleaks` procura segredos em todo o histórico, e o job `plugins` instala o
+Claude Code e roda `claude plugin validate` no plugin e nos mods.
 
 Para exigir que o PR só entre com os testes verdes, ative em *Settings ›
 Branches* uma regra de proteção para `main` com os checks `tests (macos-latest)`,
-`tests (ubuntu-latest)`, `shellcheck` e `plugins` como obrigatórios.
+`tests (ubuntu-latest)`, `shellcheck`, `demands`, `gitleaks` e `plugins` como
+obrigatórios.
 
 ## Melhorias futuras
 
