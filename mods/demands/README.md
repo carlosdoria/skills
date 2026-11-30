@@ -167,6 +167,70 @@ Ficaram de fora da V1, para resolver depois:
   agente começar. O engine recusa `$.prompt.submit` dentro do `command.run`.
   Caminho possível: transformar o `/demands-next` num comando de prompt (`.md`),
   o que muda a estrutura do plugin.
+- **`/demands-next` pergunta qual demanda fazer e começa sozinho.** Hoje o
+  comando não recebe argumento e sempre pega a próxima pela ordem: a que está
+  em Fazendo, depois To-do, depois a Criada mais antiga. Ele deveria perguntar
+  qual demanda você quer fazer. Depois que você indicar a demanda (pelo id,
+  como `D-7K3M2Q`), um "siga" basta para o agente começar sozinho. As
+  aprovações de cada etapa continuam valendo.
+- **Pedir em linguagem natural, sem comandos.** Você deveria conseguir pedir
+  tudo em linguagem natural ("cria uma demanda para…", "planeja a D-…", "o
+  que tem para fazer?", "abre o dashboard"), sem precisar dos comandos
+  `/demands-*`. Criar, planejar, executar, concluir e pausar já são
+  ferramentas que o agente chama a partir de um pedido. Mas só as descrições
+  dessas ferramentas explicam o fluxo ao agente, e próxima demanda, status e
+  dashboard só existem como comandos. Caminho possível: colocar a explicação
+  do fluxo no contexto da sessão, nos projetos com o plugin ligado, e criar
+  ferramentas para próxima demanda, status e dashboard. Os comandos ficam
+  como atalho.
+- **Planejar no próprio chat, sem subagente.** Por ora, a preferência é que o
+  agente da sua sessão decida como fazer e faça tudo, sem subagentes. Hoje o
+  `plan` manda delegar ao `demands:planner`, e a etapa 5 do Prompt de
+  execução usa o agente `skills:revisor` na revisão. Caminho possível:
+  - o `plan` devolve ao próprio agente as regras do planejador e o modelo do
+    Prompt de execução;
+  - as perguntas são feitas na conversa e continuam gravadas na demanda;
+  - a etapa 5 do modelo passa a ser a revisão própria, relendo o diff
+    inteiro.
+
+  O `save_plan` já não confere quem chama: só exige a aprovação do `plan`.
+  Ponto de atenção: hoje a trava trata o planejador como só leitura sempre,
+  mas o agente principal só fica limitado à leitura quando não há demanda em
+  Fazendo na pasta.
+- **Pedido de alteração sem demanda.** Quando você pede uma alteração, o
+  agente deveria conferir primeiro se já existe uma demanda para o pedido. Se
+  não existir, ele avisa que só altera arquivos com uma demanda criada,
+  sugere criar a demanda e diz que não pode alterar sem ela. Hoje o agente
+  tenta editar, e só então a trava nega, com a instrução de seguir pelo
+  `/demands-next`.
+- **Alterar fora do fluxo, quando você pedir.** Precisa haver um jeito de
+  fazer alterações sem passar pelo fluxo das demandas. Você precisa pedir
+  isso de forma expressa, e o agente confirma, avisando que isso quebra o
+  processo. A liberação tem que partir de você, por um comando ou por um
+  diálogo que o agente não consegue responder, como as aprovações de hoje. Se
+  o agente puder se liberar sozinho, a trava deixa de valer.
+- **Cancelar uma demanda.** Nenhuma transição descarta uma demanda: Criada só
+  vai para Planejada, e To-do só vai para Fazendo. Uma demanda que deixou de
+  fazer sentido fica no quadro até você apagar o arquivo à mão. Caminho
+  possível: um estado Cancelada, com motivo e a sua aprovação.
+- **Voltar para trás no ciclo.** Há dois becos sem saída:
+  - *Replanejar a partir de To-do.* Depois de "Só aprovar (To-do)", ou quando
+    o agente descobre no meio da execução que o plano estava errado (o `pause`
+    leva para To-do), a demanda só pode voltar para Fazendo, com o mesmo
+    prompt aprovado.
+  - *Reabrir uma Concluída.* O `complete` marca Concluída com o PR aberto,
+    antes do merge, e Concluída não tem saída. Se o revisor pedir mudanças ou
+    o PR for fechado sem merge, a demanda fica Concluída na branch e To-do na
+    branch padrão, e a trava já não deixa o agente alterar nada para atender
+    a revisão.
+
+  Caminho possível: To-do → Planejada, com a sua aprovação, e Concluída →
+  Fazendo enquanto o PR não for mergeado.
+- **Remover a worktree depois do merge.** O `execute` cria uma worktree por
+  demanda, e nada a remove depois: elas se acumulam como pastas irmãs do
+  projeto. Caminho possível: oferecer a remoção quando o PR for mergeado,
+  recusando se houver trabalho não salvo, como faz o `remove` do
+  `pr-worktree`.
 - **O dashboard para junto com a sessão.** O `/demands-dashboard` sobe o
   servidor pela sessão e ele morre quando ela fecha. Hoje o comando mostra a
   linha para rodar à mão.
