@@ -158,6 +158,31 @@ node ~/repos/labs/skills/main/mods/demands/dashboard/server.mjs --project <pasta
   comando legítimo; a mensagem diz como seguir.
 - Se o projeto for público, as demandas (ideias, perguntas, planos) também são.
 
+## Pendências
+
+Ficaram de fora da V1, para resolver depois:
+
+- **`/demands-next` não põe o agente para trabalhar sozinho.** O comando mostra a
+  próxima demanda, mas é preciso mandar uma mensagem (como "siga") para o
+  agente começar. O engine recusa `$.prompt.submit` dentro do `command.run`.
+  Caminho possível: transformar o `/demands-next` num comando de prompt (`.md`),
+  o que muda a estrutura do plugin.
+- **O dashboard para junto com a sessão.** O `/demands-dashboard` sobe o
+  servidor pela sessão e ele morre quando ela fecha. Hoje o comando mostra a
+  linha para rodar à mão.
+- **Comandos de leitura negados ao planejador.** No teste real, `git remote` e
+  `node --version` foram negados pela trava. A lista de comandos só de leitura
+  (`lib/shell-readonly.mjs`) pode crescer.
+- **Cópias da demanda sem conferência de divergência.** `complete` e `pause`
+  regravam a cópia da worktree a partir da pasta da sessão sem conferir se ela
+  divergiu. Correção sugerida: recusar (ou mesclar) quando divergir, ou tratar a
+  worktree como fonte da verdade durante Fazendo.
+- **Fila entre processos.** Só há uma operação por vez dentro de cada sessão;
+  duas sessões no mesmo projeto podem mudar demandas ao mesmo tempo.
+- **Teste de integração com git real.** Os testes do módulo usam um git
+  simulado; o fluxo completo só foi conferido à mão, num projeto de teste.
+- **Ícone do plugin.** `claude plugin validate` avisa `ICON_MISSING`.
+
 ## Testes
 
 ```bash
